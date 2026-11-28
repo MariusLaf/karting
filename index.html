@@ -1,0 +1,2050 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Karting – Étape 9 : multijoueur en ligne</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#3a5a80">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@1,700;1,800&display=swap" rel="stylesheet">
+<style>
+  html,body{margin:0;height:100%;background:#3a5a80;overflow:hidden;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+  canvas{position:fixed;inset:0;display:block;width:100%;height:100%;touch-action:none}
+  input,textarea{-webkit-user-select:text;user-select:text}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="peerjs.min.js"></script>
+<script>
+/* ===================== CŒUR DU JEU (testé sous node) ===================== */
+// BEGIN_PHYSICS
+const CFG = {
+  accel: 260,        // px/s² poussée moteur
+  brake: 520,        // freinage
+  maxFwd: 420,       // vitesse max avant (px/s)
+  maxRev: 140,       // vitesse max arrière
+  drag: 0.35,        // traînée aérodynamique (1/s)
+  rolling: 28,       // résistance au roulement (px/s²)
+  grip: 9,           // adhérence latérale (1/s): grand = pas de glisse
+  steerRate: 2.6,    // rad/s de rotation max (volant à fond, vitesse moyenne)
+  steerSpeedRef: 120,// vitesse à laquelle la direction est "pleine"
+  steerRise: 5,      // le volant se tourne de 0 à 1 en ~0.2 s (encore plus vite à basse vitesse)
+  steerLowBoost: 1.5,// bonus de réactivité du volant à l'arrêt / basse vitesse
+  steerReturn: 7,    // retour au centre quand on relâche (1/s)
+  steerFlip: 10,     // changement de sens (1/s)
+  // --- glisse (mode arcade: indulgente, se rattrape seule) ---
+  frontGrip: 650,    // accélération latérale max de l'avant (px/s²): au-delà = sous-virage
+  underExp: 0.85,    // sévérité du sous-virage (plus grand = l'avant "lâche" plus)
+  scrub: 750,        // perte de vitesse (px/s² par unité de dépassement) quand l'avant glisse
+  rearLoss: 0.35,    // grip arrière restant avec Espace en virage (1 = aucun survirage)
+  rearMinSpeed: 80,  // sous cette vitesse, Espace freine sans faire glisser l'arrière
+  rearRamp: 120,     // plage de vitesse sur laquelle le survirage monte en puissance
+  rearDrop: 14,      // vitesse de perte du grip arrière (1/s)
+  slideBrake: 0.4,   // pendant la glisse, le frein arrière ne retient plus que ce % (sinon le kart s'arrête avant de déraper)
+  rearRecover: 5,    // vitesse de retour du grip arrière (1/s) = rattrapage
+  overYaw: 0.7,      // rotation supplémentaire du kart quand l'arrière glisse
+  lockHigh: 0.15,    // braquage max perdu à pleine vitesse (léger: stabilise juste la ligne droite)
+  grassDrag: 2.2,    // traînée supplémentaire hors piste (zone de dégagement)
+  grassMaxFactor: 0.45,
+  grassRamp: 60      // largeur (px) sur laquelle l'herbe passe de 0 à 100 % hors de l'asphalte: transition progressive
+};
+// part d'herbe (0 = asphalte, 1 = pleine herbe) selon la distance au-delà du bord de la piste
+function grassAmount(dist, hw) { const t = Math.max(0, Math.min(1, (dist - hw) / CFG.grassRamp)); return t * t * (3 - 2 * t); }
+
+function makeKart(x, y, angle) {
+  return { x, y, angle, vx: 0, vy: 0, steer: 0, onTrack: true, grass: 0, hit: false, braking: false, rg: 1, under: 0, slip: 0 };
+}
+
+// input: {up, down, left, right, brake}. Gauche = l'angle diminue (y de l'écran vers le bas).
+// onTrack: vrai/faux (comportement tout ou rien) ou, si `grass` est donné (0..1), une transition progressive
+function stepKart(k, input, dt, onTrack, grass) {
+  const gr = grass !== undefined ? grass : (onTrack ? 0 : 1);
+  k.onTrack = gr < 0.5; k.grass = gr;
+  const cos = Math.cos(k.angle), sin = Math.sin(k.angle);
+  let vF = k.vx * cos + k.vy * sin;
+  let vL = -k.vx * sin + k.vy * cos;
+
+  const gf = 1 - (1 - CFG.grassMaxFactor) * gr;
+  const maxF = CFG.maxFwd * gf;
+  const maxR = CFG.maxRev * gf;
+
+  k.braking = false;
+  if (input.brake) {
+    // Espace: freine jusqu'à l'arrêt, ne passe jamais en marche arrière
+    const b = CFG.brake * dt * (k.rg + (1 - k.rg) * CFG.slideBrake);
+    vF = vF > 0 ? Math.max(0, vF - b) : Math.min(0, vF + b);
+    k.braking = Math.abs(vF) > 1;
+  } else if (input.up && !input.down) {
+    vF += (vF < 0 ? CFG.brake : CFG.accel) * dt;
+  } else if (input.down && !input.up) {
+    if (vF > 5) { vF -= CFG.brake * dt; k.braking = true; }
+    else vF -= CFG.accel * 0.6 * dt;
+  } else {
+    const r = CFG.rolling * dt;
+    vF = Math.abs(vF) <= r ? 0 : vF - Math.sign(vF) * r;
+  }
+  const d = CFG.drag + CFG.grassDrag * gr;
+  vF *= Math.exp(-d * dt);
+  vF = Math.max(-maxR, Math.min(maxF, vF));
+
+  // --- adhérence arrière: Espace en virage rapide fait décrocher l'arrière (survirage)
+  let rgT = 1;
+  if (input.brake) {
+    const engage = Math.max(0, Math.min(1, (vF - CFG.rearMinSpeed) / CFG.rearRamp));
+    rgT = 1 - (1 - CFG.rearLoss) * engage * Math.min(1, Math.abs(k.steer) * 2.5);
+  }
+  const rr = (rgT < k.rg ? CFG.rearDrop : CFG.rearRecover) * dt;
+  k.rg += Math.max(-rr, Math.min(rr, rgT - k.rg));
+  vL *= Math.exp(-CFG.grip * k.rg * dt);
+  k.slip = vL;
+
+  // volant progressif: une courte pression = un petit angle, une pression longue = braquage croissant
+  const target = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  const spd01 = Math.min(1, Math.abs(vF) / CFG.maxFwd);
+  let rate;
+  if (target === 0) rate = CFG.steerReturn;
+  else if (k.steer !== 0 && Math.sign(target) !== Math.sign(k.steer)) rate = CFG.steerFlip;
+  else rate = CFG.steerRise * (1 + CFG.steerLowBoost * (1 - spd01));
+  const diff = target - k.steer, step = rate * dt;
+  k.steer += Math.abs(diff) <= step ? diff : Math.sign(diff) * step;
+
+  // plus on va vite, moins le braquage maximal est grand (stabilité en ligne droite)
+  const lock = 1 - CFG.lockHigh * spd01;
+  const speedFactor = Math.max(-1, Math.min(1, vF / CFG.steerSpeedRef));
+  let omega = k.steer * lock * CFG.steerRate * speedFactor;
+
+  // --- sous-virage: si le virage demandé dépasse le grip de l'avant, le kart tourne moins et frotte (ralentit)
+  const aF = CFG.frontGrip * (1 - 0.35 * gr);
+  const ratio = Math.abs(omega * vF) / aF;
+  k.under = ratio;
+  if (ratio > 1) {
+    omega /= Math.pow(ratio, CFG.underExp);
+    vF -= Math.sign(vF) * Math.min(Math.abs(vF), CFG.scrub * (ratio - 1) * dt);
+  }
+  // --- survirage: l'arrière décroche => le kart pivote plus vite que sa trajectoire
+  omega *= 1 + CFG.overYaw * (1 - k.rg);
+
+  // vitesse monde avant rotation (inertie) et après rotation "avec la voiture" (grip total)
+  const c0 = cos, s0 = sin;
+  const wx = vF * c0 - vL * s0, wy = vF * s0 + vL * c0;
+  k.angle += omega * dt;
+  const c2 = Math.cos(k.angle), s2 = Math.sin(k.angle);
+  const rx = vF * c2 - vL * s2, ry = vF * s2 + vL * c2;
+  // grip arrière 1 = comportement identique à avant (la vitesse suit le kart); grip bas = elle garde sa direction (dérapage)
+  k.vx = wx + (rx - wx) * k.rg;
+  k.vy = wy + (ry - wy) * k.rg;
+  k.x += k.vx * dt;
+  k.y += k.vy * dt;
+}
+
+/* ---------- Circuit: lignes droites + arcs de cercle (virages à rayon) ---------- */
+// Sommets du polygone, avec le rayon du virage arrondi à chaque sommet: [x, y, rayon]
+// Sens horaire à l'écran. Départ au milieu de la 1re ligne droite (haut).
+// Un circuit = des données: sommets [x, y, rayon du virage] + largeur. C'est tout ce qu'il faut pour le créer / le modifier.
+// medals: temps cibles en secondes (calibrés par rapport à un pilote de référence, voir tests).
+const CIRCUITS = [
+  { id: 'c1', name: 'Découverte', blurb: 'Larges virages et une chicane pour apprendre', difficulty: 1,
+    medals: { bronze: 17.0, silver: 14.3, gold: 13.2 },
+    spec: { halfWidth: 72, runoff: 56, kartRadius: 14,
+      vertices: [[-100, 0, 200], [1800, 0, 220], [1800, 700, 170], [1250, 700, 110], [1250, 1000, 110], [500, 1000, 150], [500, 450, 110], [-100, 450, 130]] } },
+  { id: 'c2', name: 'Grand Prix', blurb: 'Large et rapide: longues droites, grands balayages', difficulty: 2,
+    medals: { bronze: 22.5, silver: 20.0, gold: 18.8 },
+    spec: { halfWidth: 84, runoff: 60, kartRadius: 14,
+      vertices: [[-300, 0, 300], [2300, 0, 320], [2600, 700, 260], [2000, 1000, 200], [2000, 1500, 170], [1300, 1500, 200], [1000, 1000, 140], [500, 1400, 260], [-300, 1100, 250]] } },
+  { id: 'c3', name: 'Technique', blurb: 'Étroit, épingles et enchaînements serrés', difficulty: 3,
+    medals: { bronze: 24.0, silver: 20.2, gold: 18.0 },
+    spec: { halfWidth: 62, runoff: 50, kartRadius: 14,
+      vertices: [[-200, 0, 130], [1400, 0, 150], [1400, 500, 100], [900, 500, 95], [900, 850, 95], [1400, 850, 100], [1400, 1250, 120], [-100, 1250, 120], [-100, 850, 100], [-500, 850, 100], [-500, 350, 130]] } }
+];
+const CIRCUIT = CIRCUITS[0].spec;   // compatibilité: circuit n°1
+
+/* ---------- Médailles et déblocage ---------- */
+function medalOf(time, m) {
+  if (time === null || time === undefined || !m || !isFinite(time)) return null;
+  return time <= m.gold ? 'gold' : time <= m.silver ? 'silver' : time <= m.bronze ? 'bronze' : null;
+}
+function medalRank(x) { return x === 'gold' ? 3 : x === 'silver' ? 2 : x === 'bronze' ? 1 : 0; }
+// un circuit est jouable si c'est le premier, ou si on a au moins une médaille sur le précédent
+function isUnlocked(circuits, i, bests) { return i === 0 || medalOf(bests[i - 1], circuits[i - 1].medals) !== null; }
+
+function buildCircuit(spec, ds) {
+  const V = spec.vertices, n = V.length;
+  const unit = (x, y) => { const l = Math.hypot(x, y); return [x / l, y / l]; };
+  const wOf = v => (Number.isFinite(v[3]) ? v[3] : spec.halfWidth);
+  // rayon souhaité = celui du sommet, relevé au minimum utile (85 et 1,3 × la largeur); puis réduit automatiquement
+  // pour que deux virages voisins tiennent sur leur segment (au lieu de refuser la modification)
+  const geo = V.map((v, i) => {
+    const p = V[(i - 1 + n) % n], q = V[(i + 1) % n];
+    const d1 = unit(p[0] - v[0], p[1] - v[1]), d2 = unit(q[0] - v[0], q[1] - v[1]);
+    const theta = Math.acos(Math.max(-1, Math.min(1, d1[0] * d2[0] + d1[1] * d2[1])));   // angle intérieur
+    const want = Math.max(v[2], 85, 1.3 * wOf(v));
+    return { d1, d2, theta, want, t: theta > 3.12 ? 0 : want / Math.tan(theta / 2), straight: theta > 3.12 };
+  });
+  for (let pass = 0; pass < 8; pass++) for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, len = Math.hypot(V[j][0] - V[i][0], V[j][1] - V[i][1]), room = Math.max(len - 20, 1), tot = geo[i].t + geo[j].t;
+    if (tot > room) { const f = room / tot; geo[i].t *= f; geo[j].t *= f; }
+  }
+  const fil = V.map((v, i) => {
+    const g = geo[i], d1 = g.d1, d2 = g.d2, theta = g.theta, t = g.t;
+    const R = g.straight ? g.want : t * Math.tan(theta / 2);
+    const T1 = [v[0] + d1[0] * t, v[1] + d1[1] * t], T2 = [v[0] + d2[0] * t, v[1] + d2[1] * t];
+    const bis = unit(d1[0] + d2[0], d1[1] + d2[1]), k = g.straight ? 0 : R / Math.sin(theta / 2);
+    const c = [v[0] + bis[0] * k, v[1] + bis[1] * k];
+    const p = V[(i - 1 + n) % n], q = V[(i + 1) % n], cross = (v[0] - p[0]) * (q[1] - v[1]) - (v[1] - p[1]) * (q[0] - v[0]);
+    const sweep = Math.PI - theta;
+    return { T1, T2, c, R, want: g.want, dir: cross > 0 ? 1 : -1, a0: Math.atan2(T1[1] - c[1], T1[0] - c[0]), sweep, t, arcLen: R * sweep, vertex: i };
+  });
+  // suite: ligne après V0, arc V1, ligne après V1, arc V2, ... , arc V0
+  const seq = []; let L = 0;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, a = fil[i].T2, b = fil[j].T1, len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    seq.push({ type: 'line', s0: L, len, a, b }); L += len;
+    seq.push({ type: 'arc', s0: L, len: fil[j].arcLen, f: fil[j] }); L += fil[j].arcLen;
+  }
+  const pointAt = s => {
+    s = ((s % L) + L) % L;
+    for (const g of seq) if (s <= g.s0 + g.len) {
+      const t = g.len ? (s - g.s0) / g.len : 0;
+      if (g.type === 'line') return [g.a[0] + (g.b[0] - g.a[0]) * t, g.a[1] + (g.b[1] - g.a[1]) * t];
+      const ang = g.f.a0 + g.f.dir * g.f.sweep * t;
+      return [g.f.c[0] + Math.cos(ang) * g.f.R, g.f.c[1] + Math.sin(ang) * g.f.R];
+    }
+    return seq[seq.length - 1].type === 'arc' ? pointAt(0) : [0, 0];
+  };
+  const N = Math.round(L / ds); ds = L / N;
+  // départ au milieu d'une ligne droite: celle choisie (spec.start), sinon la 1re si elle est assez longue, sinon la plus longue
+  let startSeg = 0;
+  if (Number.isInteger(spec.start) && spec.start >= 0 && spec.start < n) startSeg = spec.start;
+  else if (seq[0].len < 600) { let bl = -1; for (let i = 0; i < n; i++) if (seq[2 * i].len > bl) { bl = seq[2 * i].len; startSeg = i; } }
+  const startOffset = seq[2 * startSeg].s0 + seq[2 * startSeg].len / 2;
+  const poly = []; for (let i = 0; i < N; i++) poly.push(pointAt(startOffset + i * ds));
+  // largeur variable: chaque sommet porte une demi-largeur (4e valeur, sinon celle de la piste), prise au milieu de son virage;
+  // entre deux virages elle varie en douceur (smoothstep) le long de la piste.
+  const ctl = seq.filter(g => g.type === 'arc').map(g => ({ s: (((g.s0 + g.len / 2 - startOffset) % L) + L) % L, w: wOf(V[g.f.vertex]) })).sort((a, b) => a.s - b.s);
+  // points de largeur posés sur une ligne droite: [segment, position 0..1 sur la droite, demi-largeur]
+  const markPts = [];
+  (spec.marks || []).forEach(m => {
+    const g = seq[2 * m[0]]; if (!g) return;
+    const sa = g.s0 + m[1] * g.len, pt = pointAt(sa), ang = Math.atan2(g.b[1] - g.a[1], g.b[0] - g.a[0]);
+    ctl.push({ s: (((sa - startOffset) % L) + L) % L, w: m[2] }); markPts.push({ x: pt[0], y: pt[1], ang, w: m[2] });
+  });
+  ctl.sort((a, b) => a.s - b.s);
+  const lines = seq.filter(g => g.type === 'line').map(g => ({ a: g.a, b: g.b, len: g.len }));
+  const hw = new Array(N), constW = ctl.every(c => c.w === ctl[0].w);
+  for (let i = 0; i < N; i++) {
+    if (constW) { hw[i] = ctl[0].w; continue; }
+    const sp = i * ds; let k = ctl.length - 1; for (let m = 0; m < ctl.length; m++) if (ctl[m].s <= sp) k = m;
+    const a = ctl[k], b = ctl[(k + 1) % ctl.length]; let da = sp - a.s; if (da < 0) da += L; let span = b.s - a.s; if (span <= 0) span += L;
+    const t = Math.max(0, Math.min(1, da / span)), u = t * t * (3 - 2 * t); hw[i] = a.w + (b.w - a.w) * u;
+  }
+  const hwAt = q => hw[q.index] + (hw[(q.index + 1) % N] - hw[q.index]) * q.t;
+
+  const corners = seq.filter(g => g.type === 'arc').map(g => ({
+    i0: (((Math.round((g.s0 - startOffset) / ds)) % N) + N) % N, i1: (((Math.round((g.s0 - startOffset) / ds)) % N) + N) % N + Math.round(g.len / ds),
+    c: g.f.c, R: g.f.R, want: g.f.want, dir: g.f.dir, sweep: g.f.sweep, a0: g.f.a0, T1: g.f.T1, T2: g.f.T2, vertex: g.f.vertex
+  }));
+  // grille de départ: 250 px derrière la ligne (l'arrivée est à l'index 0), cap = sens de la piste
+  const gi = N - Math.round(250 / ds), gn = (gi + 1) % N;
+  const grid = { idx: gi, x: poly[gi][0], y: poly[gi][1], angle: Math.atan2(poly[gn][1] - poly[gi][1], poly[gn][0] - poly[gi][0]) };
+  return { spec, poly, ds, L, N, corners, pointAt, startOffset, grid, firstStraight: seq[2 * startSeg].len, startSeg, hw, hwAt, constW, markPts, lines };
+}
+
+// point le plus proche de la ligne centrale (polyligne fermée)
+function distToTrack(poly, x, y) {
+  let best = Infinity, bi = 0, bx = 0, by = 0, bt = 0;
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i], b = poly[(i + 1) % n];
+    const abx = b[0] - a[0], aby = b[1] - a[1], len2 = abx * abx + aby * aby;
+    let t = len2 ? ((x - a[0]) * abx + (y - a[1]) * aby) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    const px = a[0] + abx * t, py = a[1] + aby * t, d = Math.hypot(x - px, y - py);
+    if (d < best) { best = d; bi = i; bx = px; by = py; bt = t; }
+  }
+  return { dist: best, index: bi, t: bt, px: bx, py: by };
+}
+
+// mur au bout de la zone de dégagement: on ramène le kart et on annule la vitesse vers l'extérieur
+function collideWalls(k, circ) {
+  const s = circ.spec, q = distToTrack(circ.poly, k.x, k.y), lim = circ.hwAt(q) + s.runoff - s.kartRadius;
+  k.hit = false;
+  if (q.dist > lim) {
+    const nx = (k.x - q.px) / q.dist, ny = (k.y - q.py) / q.dist;
+    k.x = q.px + nx * lim; k.y = q.py + ny * lim;
+    const vn = k.vx * nx + k.vy * ny;
+    if (vn > 0) { k.vx -= 1.25 * vn * nx; k.vy -= 1.25 * vn * ny; k.vx *= 0.9; k.vy *= 0.9; k.hit = true; }
+  }
+  return q;
+}
+
+function cornerAt(circ, index) {
+  for (let k = 0; k < circ.corners.length; k++) { const c = circ.corners[k]; if (index >= c.i0 && index <= c.i1) return c; }
+  return null;
+}
+
+// piles de pneus: 3 rangées derrière le mur, côté extérieur des virages (+ un peu de prolongement sur les lignes droites)
+function buildTires(circ) {
+  const s = circ.spec, out = [], sp = 19, ext = 80, NP = circ.N;
+  circ.corners.forEach(c => {
+    let mw = 0; for (let i = c.i0 - 10; i <= c.i1 + 10; i++) mw = Math.max(mw, circ.hw[((i % NP) + NP) % NP]);   // largeur max autour du virage
+    const base = mw + s.runoff + 12;
+    for (let row = 0; row < 3; row++) {
+      const Rt = c.R + base + row * 20, step = sp / Rt;
+      const nA = Math.ceil(c.sweep / step);
+      for (let i = 0; i <= nA; i++) {
+        const a = c.a0 + c.dir * Math.min(c.sweep, i * step);
+        out.push([c.c[0] + Math.cos(a) * Rt, c.c[1] + Math.sin(a) * Rt]);
+      }
+      const off = base + row * 20;
+      const uIn = [Math.cos(c.a0), Math.sin(c.a0)], tIn = [c.dir * -Math.sin(c.a0), c.dir * Math.cos(c.a0)];
+      const aE = c.a0 + c.dir * c.sweep, uOut = [Math.cos(aE), Math.sin(aE)], tOut = [c.dir * -Math.sin(aE), c.dir * Math.cos(aE)];
+      for (let d = sp; d <= ext; d += sp) {
+        out.push([c.c[0] + uIn[0] * (c.R + off) - tIn[0] * d, c.c[1] + uIn[1] * (c.R + off) - tIn[1] * d]);
+        out.push([c.c[0] + uOut[0] * (c.R + off) + tOut[0] * d, c.c[1] + uOut[1] * (c.R + off) + tOut[1] * d]);
+      }
+    }
+  });
+  // une pile ne doit jamais empiéter sur une autre partie du circuit (ex.: chicane où l'extérieur d'un virage est l'intérieur du suivant)
+  return out.filter(t => { const q = distToTrack(circ.poly, t[0], t[1]); return q.dist >= circ.hwAt(q) + s.runoff + 9; });
+}
+
+/* ---------- Chrono: tours, points de contrôle, meilleur tour ---------- */
+// progression le long de la piste en px, dans [0, L)
+function trackProgress(circ, q) { return (q.index + q.t) * circ.ds; }
+
+// n points de contrôle répartis sur le tour; le n°0 est la ligne d'arrivée/départ.
+// Un tour n'est validé que si les points 1..n-1 sont franchis dans l'ordre, puis la ligne.
+function makeTimer(L, n) {
+  n = n || 8;
+  const cps = []; for (let i = 0; i < n; i++) cps.push(L * i / n);
+  return { L, n, cps, maxJump: 150, started: false, p: 0, lap: 0, t: 0, lapStart: 0, prevS: null,
+           splits: [], laps: [], last: null, best: null, bestSplits: null, bad: false };
+}
+function setRecord(tm, best, bestSplits) { tm.best = best; tm.bestSplits = bestSplits ? bestSplits.slice() : null; }
+
+// s: progression actuelle (px); dt: durée du pas. Renvoie la liste des évènements de ce pas.
+function updateTimer(tm, s, dt) {
+  const ev = [], L = tm.L, n = tm.n, t0 = tm.t;
+  tm.t += dt;
+  if (tm.prevS === null) { tm.prevS = s; return ev; }
+  const s0 = tm.prevS; tm.prevS = s;
+  let d = s - s0; d -= Math.round(d / L) * L;                 // déplacement signé le plus court
+  if (d === 0 || Math.abs(d) > tm.maxJump) return ev;          // pas de mouvement, ou téléportation: ignoré
+  const ad = Math.abs(d), mod = x => ((x % L) + L) % L;
+  // franchissement de la position c pendant ce pas: fraction du pas (0..1] ou null
+  const crossFwd = c => { const o = mod(c - s0); return d > 0 && o > 0 && o <= ad ? o / ad : null; };
+  const crossBack = c => { const o = mod(s0 - c); return d < 0 && o < ad ? (o + 1e-12) / ad : null; };
+
+  if (!tm.started) {
+    const f = crossFwd(tm.cps[0]);
+    if (f !== null) { const tc = t0 + dt * f; Object.assign(tm, { started: true, lap: 1, lapStart: tc, p: 0, splits: [], bad: false }); ev.push({ type: 'start', t: tc }); }
+    return ev;
+  }
+  if (d > 0) {
+    const tgt = tm.p < n - 1 ? tm.cps[tm.p + 1] : tm.cps[0];
+    const f = crossFwd(tgt);
+    if (f !== null) {
+      const tc = t0 + dt * f, lt = tc - tm.lapStart;
+      if (tm.p < n - 1) {
+        tm.splits[tm.p] = lt; tm.p++;
+        ev.push({ type: 'split', k: tm.p - 1, time: lt, delta: tm.bestSplits ? lt - tm.bestSplits[tm.p - 1] : null });
+      } else {
+        tm.splits[n - 1] = lt;
+        const delta = tm.bestSplits ? lt - tm.bestSplits[n - 1] : null, isBest = tm.best === null || lt < tm.best;
+        tm.laps.push(lt); tm.last = lt;
+        if (isBest) { tm.best = lt; tm.bestSplits = tm.splits.slice(); }
+        ev.push({ type: 'lap', n: tm.lap, time: lt, delta, newBest: isBest });
+        tm.lap++; tm.lapStart = tc; tm.p = 0; tm.splits = []; tm.bad = false;
+      }
+    } else if ((tm.p > 0 || tm.bad) && tm.p < n - 1 && crossFwd(tm.cps[0]) !== null) {
+      ev.push({ type: 'invalid', reason: 'points de contrôle manqués' });   // ligne franchie sans avoir fait le tour: tour non validé, un nouveau tour commence ici
+      const tc = t0 + dt * crossFwd(tm.cps[0]); tm.lapStart = tc; tm.p = 0; tm.splits = []; tm.bad = false;
+    }
+  } else if (tm.p > 0 && crossBack(tm.cps[tm.p]) !== null) {
+    tm.p--; tm.splits.length = tm.p;                            // marche arrière sur un point de contrôle: on le "dé-franchit"
+  }
+  // point de contrôle raté: on est déjà passé devant sans l'avoir franchi => ce tour ne sera pas validé (on le dit tout de suite)
+  if (tm.started && !tm.bad) {
+    const ni = tm.p < n - 1 ? tm.p + 1 : 0, past = mod(s - tm.cps[ni]);
+    if (past > 45 && past < L / 2) { tm.bad = true; ev.push({ type: 'missed', k: ni }); }
+  }
+  return ev;
+}
+
+function fmtTime(t) {
+  if (t === null || t === undefined || !isFinite(t)) return '–:––.–––';
+  const sign = t < 0 ? '-' : '', ms = Math.round(Math.abs(t) * 1000);   // on arrondit en ms d'abord: pas de "0:60.000"
+  const m = Math.floor(ms / 60000), sec = (ms - m * 60000) / 1000;
+  return `${sign}${m}:${sec.toFixed(3).padStart(6, '0')}`;
+}
+// horloge du tour en cours: secondes entières seulement (pas de centièmes qui défilent)
+function fmtClock(t) { const sec = Math.floor(Math.max(0, t || 0)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; }
+// temps cibles des médailles: 0:14.8
+function fmtShort(t) { const ten = Math.round(t * 10), m = Math.floor(ten / 600), sec = (ten - m * 600) / 10; return `${m}:${sec.toFixed(1).padStart(4, '0')}`; }
+function fmtDelta(d) { return (d < 0 ? '−' : '+') + Math.abs(d).toFixed(3); }
+
+/* ---------- Validation d'un circuit (jouable ? départ possible ? pas de chevauchement ?) ---------- */
+function validateCircuit(spec) {
+  const P = [], V = spec.vertices || [], n = V.length, W = spec.halfWidth, RO = spec.runoff, wv = v => (Number.isFinite(v[3]) ? v[3] : W);
+  const prob = (msg, pts) => P.push({ msg, pts: pts || [] });
+  const out = info => ({ ok: P.length === 0, errors: P.map(p => p.msg), problems: P, info: info || {} });
+  if (!(W >= 40 && W <= 120)) prob('largeur de piste hors limites (demi-largeur 40 à 120)');
+  if (!(RO >= 30 && RO <= 90)) prob('zone d\'échappée hors limites (30 à 90)');
+  if (n < 4) { prob('il faut au moins 4 sommets'); return out(); }
+  if (spec.start !== undefined && !(Number.isInteger(spec.start) && spec.start >= 0 && spec.start < n)) prob('départ invalide');
+  if (V.some(v => v.length < 3 || !v.every(Number.isFinite))) { prob('sommet invalide'); return out(); }
+  for (let i = 0; i < n; i++) if (Number.isFinite(V[i][3]) && !(V[i][3] >= 40 && V[i][3] <= 120)) prob(`sommet ${i + 1}: largeur hors limites (80 à 240)`, [[V[i][0], V[i][1]]]);
+  const M = spec.marks === undefined ? [] : spec.marks;
+  if (!Array.isArray(M) || M.length > 30) prob('trop de points de largeur (30 maximum)');
+  else M.forEach((m, k) => {
+    if (!Array.isArray(m) || m.length < 3 || !m.every(Number.isFinite) || !Number.isInteger(m[0]) || m[0] < 0 || m[0] >= n || m[1] < 0 || m[1] > 1) prob(`point de largeur ${k + 1}: invalide`);
+    else if (!(m[2] >= 40 && m[2] <= 120)) prob(`point de largeur ${k + 1}: largeur hors limites (80 à 240)`);
+  });
+  for (let i = 0; i < n; i++) {
+    const p = V[(i - 1 + n) % n], v = V[i], q = V[(i + 1) % n];
+    const d1 = [p[0] - v[0], p[1] - v[1]], d2 = [q[0] - v[0], q[1] - v[1]], l1 = Math.hypot(...d1), l2 = Math.hypot(...d2);
+    if (l1 < 1 || l2 < 1) { prob(`sommet ${i + 1}: deux points confondus`, [[v[0], v[1]]]); continue; }
+    const th = Math.acos(Math.max(-1, Math.min(1, (d1[0] * d2[0] + d1[1] * d2[1]) / (l1 * l2))));
+    if (th < 0.2) prob(`virage ${i + 1}: angle trop fermé`, [[v[0], v[1]]]);
+  }
+  if (P.length) return out();
+  const c = buildCircuit(spec, 10), info = { length: c.L, firstStraight: c.firstStraight, corners: c.corners.length };
+  // virages: le rayon effectif (réduit pour tenir) doit rester au moins aussi grand que la piste
+  c.corners.forEach(k => {
+    let mw = 0; for (let i = k.i0; i <= k.i1; i++) mw = Math.max(mw, c.hw[((i % c.N) + c.N) % c.N]);
+    if (k.R < Math.max(50, mw) - 0.5) prob(`virage ${k.vertex + 1}: pas assez de place (rayon possible ${Math.round(k.R)}, piste ${Math.round(mw * 2)} de large)`, [[V[k.vertex][0], V[k.vertex][1]]]);
+  });
+  if (c.firstStraight < 540) { const g = c.lines[c.startSeg]; prob(`la première ligne droite est trop courte pour le départ (${Math.round(c.firstStraight)} < 540)`, [g.a, g.b]); }
+  if (c.L < 3000 || c.L > 12000) prob(`longueur de tour hors limites (${Math.round(c.L)} px)`);
+  let slope = 0, si = 0; for (let i = 0; i < c.N; i++) { const sl = Math.abs(c.hw[(i + 1) % c.N] - c.hw[i]) / c.ds; if (sl > slope) { slope = sl; si = i; } }
+  info.maxSlope = slope; if (slope > 0.5) prob('la largeur change trop brusquement entre deux virages', [c.poly[si]]);
+  let gapMargin = Infinity, gap = Infinity, wi = 0, wj = 0; const Q = c.poly, N = Q.length;
+  for (let i = 0; i < N; i += 3) for (let j = i + 1; j < N; j += 3) {
+    if (Math.min(j - i, N - (j - i)) * c.ds < 600) continue;
+    const d = Math.hypot(Q[i][0] - Q[j][0], Q[i][1] - Q[j][1]); gap = Math.min(gap, d);
+    const m = d - (c.hw[i] + c.hw[j] + RO + 30); if (m < gapMargin) { gapMargin = m; wi = i; wj = j; }
+  }
+  info.minGap = gap;
+  if (gapMargin < 0) prob(`deux parties du circuit sont trop proches (${Math.round(gap)} px)`, [Q[wi], Q[wj]]);
+  return out(info);
+}
+
+// ---------- générateur aléatoire (déterministe selon la graine) ----------
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+// difficulté 1..3 : largeur, nombre de virages, rayons. Renvoie { spec, seed, tries } (toujours valide) ou null.
+function generateCircuit(seed, difficulty) {
+  const d = Math.max(1, Math.min(3, difficulty | 0 || 1));
+  const rnd = mulberry32(seed >>> 0), U = (a, b) => a + (b - a) * rnd();
+  for (let tries = 1; tries <= 600; tries++) {
+    const halfWidth = Math.round([78, 68, 60][d - 1] + U(-4, 4)), runoff = [56, 54, 50][d - 1];
+    const n = Math.round(U(6, 7.4) + d * 1.6), size = U(560, 760) + d * 40, minR = Math.max(1.3 * halfWidth, 85);
+    // sommets sur un contour irrégulier (angles croissants → boucle simple)
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i + U(-0.25, 0.25)) / n * Math.PI * 2, r = size * (i % 2 ? U(0.3, 0.75) : U(0.85, 1.25));   // sommets alternés dehors/dedans: creux, épingles
+      pts.push([Math.cos(a) * r * 1.6, Math.sin(a) * r]);
+    }
+    // on place le plus long côté en premier, à l'horizontale (départ sur la plus grande droite)
+    let bi = 0, bl = 0; for (let i = 0; i < n; i++) { const q = pts[i], w = pts[(i + 1) % n], l = Math.hypot(w[0] - q[0], w[1] - q[1]); if (l > bl) { bl = l; bi = i; } }
+    const P = pts.slice(bi).concat(pts.slice(0, bi)), ang = Math.atan2(P[1][1] - P[0][1], P[1][0] - P[0][0]), c = Math.cos(-ang), sn = Math.sin(-ang);
+    const mir = rnd() < 0.5 ? -1 : 1;
+    const V = P.map(q => [Math.round((q[0] * c - q[1] * sn)), Math.round((q[0] * sn + q[1] * c) * mir)]);
+    // rayon de chaque virage: serré en difficulté haute, borné pour tenir dans les segments
+    const verts = V.map((v, i) => {
+      const p = V[(i - 1 + n) % n], q = V[(i + 1) % n], d1 = [p[0] - v[0], p[1] - v[1]], d2 = [q[0] - v[0], q[1] - v[1]];
+      const th = Math.acos(Math.max(-1, Math.min(1, (d1[0] * d2[0] + d1[1] * d2[1]) / (Math.hypot(...d1) * Math.hypot(...d2) || 1))));
+      const room = Math.min(Math.hypot(...d1), Math.hypot(...d2)) * 0.42, maxR = room * Math.tan(th / 2);
+      const want = minR * U(1.0, [3.2, 2.2, 1.5][d - 1]);
+      return [v[0], v[1], Math.round(Math.max(minR, Math.min(want, maxR)))];
+    });
+    const spec = { halfWidth, runoff, kartRadius: 14, vertices: verts };
+    if (validateCircuit(spec).ok) return { spec, seed, tries };
+  }
+  return null;
+}
+
+/* ---------- Trajectoire idéale (temps minimal) + pilote IA ---------- */
+const LINE_MARGIN = 7;
+const LINE_GRIP = 1.8, LINE_STEER = 1.1;   // calibrés sur la vraie physique: le pilote qui suit cette ligne boucle ~1 % sous les meilleurs temps humains   // marge (px) entre le kart et le bord de la piste
+// profil de vitesse le long d'une trajectoire fermée: limite d'adhérence/direction, puis accélération et freinage possibles
+function speedProfile(X, Y) {
+  const n = X.length, v = new Float64Array(n), seg = new Float64Array(n), vl = new Float64Array(n), m = 2;
+  const aLat = CFG.frontGrip * LINE_GRIP, wMax = CFG.steerRate * LINE_STEER;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n; seg[i] = Math.hypot(X[j] - X[i], Y[j] - Y[i]) || 1e-6;
+    const a = (i - m + n) % n, b = (i + m) % n, ax = X[i] - X[a], ay = Y[i] - Y[a], bx = X[b] - X[i], by = Y[b] - Y[i], cx = X[b] - X[a], cy = Y[b] - Y[a];
+    const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by), lc = Math.hypot(cx, cy), cr = Math.abs(ax * by - ay * bx);
+    const k = la * lb * lc > 1e-9 ? 2 * cr / (la * lb * lc) : 0;
+    vl[i] = k < 1e-6 ? CFG.maxFwd : Math.min(CFG.maxFwd, Math.sqrt(aLat / k), wMax / k);
+  }
+  for (let i = 0; i < n; i++) v[i] = vl[i];
+  const acc = s => Math.max(8, CFG.accel - CFG.drag * s - CFG.rolling), dec = s => CFG.brake * 0.9 + CFG.drag * s;
+  for (let pass = 0; pass < 2; pass++) for (let i = 0; i < n; i++) { const j = (i + 1) % n; v[j] = Math.min(v[j], Math.sqrt(v[i] * v[i] + 2 * acc(v[i]) * seg[i])); }
+  for (let pass = 0; pass < 2; pass++) for (let i = n - 1; i >= 0; i--) { const j = (i + 1) % n; v[i] = Math.min(v[i], Math.sqrt(v[j] * v[j] + 2 * dec(v[j]) * seg[i])); }
+  let T = 0; for (let i = 0; i < n; i++) { const j = (i + 1) % n; T += seg[i] / Math.max(20, (v[i] + v[j]) / 2); }
+  return { v, T, vl };
+}
+function racingLine(circ, opts) {
+  opts = opts || {};
+  const P = circ.poly, n = P.length, hw = circ.hw, stride = 6, K = Math.ceil(n / stride);
+  const nx = new Float64Array(n), ny = new Float64Array(n), lim = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = P[(i - 1 + n) % n], b = P[(i + 1) % n], tx = b[0] - a[0], ty = b[1] - a[1], l = Math.hypot(tx, ty) || 1;
+    nx[i] = -ty / l; ny[i] = tx / l; lim[i] = Math.max(0, hw[i] - circ.spec.kartRadius - LINE_MARGIN);
+  }
+  const c = new Float64Array(K), u = new Float64Array(n), X = new Float64Array(n), Y = new Float64Array(n);
+  const expand = cc => {   // splines cubiques périodiques (Catmull-Rom) des K points de contrôle vers les n points
+    for (let i = 0; i < n; i++) {
+      const f = i / stride, k1 = Math.floor(f), t = f - k1, p0 = cc[(k1 - 1 + K) % K], p1 = cc[k1 % K], p2 = cc[(k1 + 1) % K], p3 = cc[(k1 + 2) % K];
+      let w = 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
+      w = Math.max(-lim[i], Math.min(lim[i], w)); u[i] = w; X[i] = P[i][0] + nx[i] * w; Y[i] = P[i][1] + ny[i] * w;
+    }
+  };
+  const cost = cc => { expand(cc); let pen = 0; for (let k = 0; k < K; k++) { const d = cc[(k - 1 + K) % K] - 2 * cc[k] + cc[(k + 1) % K]; pen += d * d; } return speedProfile(X, Y).T + 1e-6 * pen; };
+  // 1) point de départ: courbure minimale (grande courbe extérieur → corde → extérieur), résolue sur la grille grossière par relaxation avec bornes
+  { const bx = [], by = [], bnx = [], bny = [], bl = []; for (let k = 0; k < K; k++) { const i = Math.min(n - 1, k * stride); bx.push(P[i][0]); by.push(P[i][1]); bnx.push(nx[i]); bny.push(ny[i]); bl.push(lim[i]); }
+    for (let it = 0; it < 4000; it++) {
+      let mv = 0;
+      for (let k = 0; k < K; k++) {
+        const a = (k - 2 + K) % K, b = (k - 1 + K) % K, d = (k + 1) % K, e = (k + 2) % K, nxk = bnx[k], nyk = bny[k];
+        // seconde différence vectorielle autour de chaque voisin, sans la part du point k
+        const Ax = bx[a] + bnx[a] * c[a] - 2 * (bx[b] + bnx[b] * c[b]) + bx[k], Ay = by[a] + bny[a] * c[a] - 2 * (by[b] + bny[b] * c[b]) + by[k];
+        const Bx = bx[b] + bnx[b] * c[b] - 2 * bx[k] + bx[d] + bnx[d] * c[d], By = by[b] + bny[b] * c[b] - 2 * by[k] + by[d] + bny[d] * c[d];
+        const Cx = bx[k] - 2 * (bx[d] + bnx[d] * c[d]) + bx[e] + bnx[e] * c[e], Cy = by[k] - 2 * (by[d] + bny[d] * c[d]) + by[e] + bny[e] * c[e];
+        const target = (2 * (Bx * nxk + By * nyk) - (Ax * nxk + Ay * nyk) - (Cx * nxk + Cy * nyk)) / 6;
+        let nv = c[k] + 1.7 * (target - c[k]); nv = Math.max(-bl[k], Math.min(bl[k], nv)); mv = Math.max(mv, Math.abs(nv - c[k])); c[k] = nv;
+      }
+      if (mv < 0.01) break;
+    } }
+  let best = cost(c);
+  const steps = opts.steps || [8, 4, 2], sweeps = opts.sweeps || 4;
+  for (const st of steps) for (let sw = 0; sw < sweeps; sw++) {
+    let moved = false;
+    for (let k = 0; k < K; k++) {
+      const lk = lim[Math.min(n - 1, k * stride)], c0 = c[k];
+      for (const d of [st, -st]) {
+        const nv = Math.max(-lk, Math.min(lk, c0 + d)); if (nv === c[k]) continue;
+        const old = c[k]; c[k] = nv; const f = cost(c);
+        if (f < best - 1e-7) { best = f; moved = true; break; } else c[k] = old;
+      }
+    }
+    if (!moved) break;
+  }
+  expand(c);
+  const sp = speedProfile(X, Y), zones = [];
+  // zones de freinage: là où la vitesse idéale diminue nettement
+  let z = null;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, braking = sp.v[j] < sp.v[i] - 1.2;
+    if (braking && !z) z = { i0: i, v0: sp.v[i] };
+    if (z && (!braking || i === n - 1)) { z.i1 = i; z.v1 = sp.v[i]; if (z.v0 - z.v1 > 25) zones.push(z); z = null; }
+  }
+  for (let k = zones.length - 1; k > 0; k--) if (zones[k].i0 - zones[k - 1].i1 <= 8) { zones[k - 1].i1 = zones[k].i1; zones[k - 1].v1 = zones[k].v1; zones.splice(k, 1); }   // freinages séparés par un trou minuscule = un seul
+  const pts = []; for (let i = 0; i < n; i++) pts.push([X[i], Y[i]]);
+  return { pts, u: Array.from(u), v: Array.from(sp.v), vl: Array.from(sp.vl), T: sp.T, zones, nx: Array.from(nx), ny: Array.from(ny) };
+}
+
+// recherche du point de piste le plus proche, autour d'un indice connu (bien moins coûteux que le balayage complet)
+function distToTrackNear(poly, x, y, hint, win) {
+  const n = poly.length; let best = Infinity, bi = 0, bx = 0, by = 0, bt = 0;
+  for (let d = -win; d <= win; d++) {
+    const i = ((hint + d) % n + n) % n, a = poly[i], b = poly[(i + 1) % n], abx = b[0] - a[0], aby = b[1] - a[1], len2 = abx * abx + aby * aby;
+    let t = len2 ? ((x - a[0]) * abx + (y - a[1]) * aby) / len2 : 0; t = Math.max(0, Math.min(1, t));
+    const px = a[0] + abx * t, py = a[1] + aby * t, dd = Math.hypot(x - px, y - py);
+    if (dd < best) { best = dd; bi = i; bx = px; by = py; bt = t; }
+  }
+  return { dist: best, index: bi, t: bt, px: bx, py: by };
+}
+function collideWallsNear(k, circ, q) {
+  const s = circ.spec, lim = circ.hwAt(q) + s.runoff - s.kartRadius; k.hit = false;
+  if (q.dist > lim) {
+    const nx = (k.x - q.px) / q.dist, ny = (k.y - q.py) / q.dist; k.x = q.px + nx * lim; k.y = q.py + ny * lim;
+    const vn = k.vx * nx + k.vy * ny;
+    if (vn > 0) { k.vx -= 1.25 * vn * nx; k.vy -= 1.25 * vn * ny; k.vx *= 0.9; k.vy *= 0.9; k.hit = true; }
+  }
+}
+// pilote IA: suit la trajectoire idéale (point visé devant, vitesse cible du profil), avec la même physique que le joueur
+// skill: part de la vitesse idéale visée (1 = tout ce que la ligne permet); dev: décalage latéral constant (px)
+function makeAI(circ, line, x, y, angle, opts) {
+  opts = opts || {};
+  return { k: makeKart(x, y, angle), circ, line, skill: opts.skill || 0.9, dev: opts.dev || 0, idx: opts.idx || 0, stuck: 0, input: { up: false, down: false, left: false, right: false, brake: false }, prog: 0, sPrev: null, fin: null, q: null };
+}
+function aiStep(ai, dt) {
+  const { k, circ, line } = ai, P = circ.poly, n = P.length, ds = circ.L / n;
+  let q = distToTrackNear(P, k.x, k.y, ai.idx, 40); if (q.dist > 150) q = distToTrack(P, k.x, k.y);
+  ai.idx = q.index;
+  const sp = Math.hypot(k.vx, k.vy), look = Math.round((34 + 0.30 * sp) / ds), ti = (q.index + look) % n;
+  const dv = Math.max(-1, Math.min(1, ai.dev / Math.max(1, circ.hw[ti])));
+  const tx = line.pts[ti][0] + line.nx[ti] * ai.dev * (1 - Math.abs(dv) * 0.3), ty = line.pts[ti][1] + line.ny[ti] * ai.dev * (1 - Math.abs(dv) * 0.3);
+  let err = Math.atan2(ty - k.y, tx - k.x) - k.angle; err = Math.atan2(Math.sin(err), Math.cos(err));
+  // vitesse visée: la plus basse du profil sur la distance de freinage devant
+  let vt = 1e9; const ahead = Math.round((0.5 * sp * sp / (CFG.brake * 0.8) + 30) / ds);
+  for (let j = 0; j <= Math.min(ahead, n); j += 2) { const vj = line.v[(q.index + j) % n]; if (vj < vt) vt = vj; }
+  vt *= ai.skill;
+  const inp = ai.input; inp.left = err < -0.03; inp.right = err > 0.03;
+  inp.up = sp < vt; inp.down = sp > vt + 6; inp.brake = false;
+  { const hq = circ.hwAt(q); stepKart(k, inp, dt, q.dist <= hq, grassAmount(q.dist, hq)); }
+  q = distToTrackNear(P, k.x, k.y, q.index, 6); collideWallsNear(k, circ, q);
+  ai.q = q;
+  const s = (q.index + q.t) * ds;
+  if (ai.sPrev === null) { ai.prog = ((s + circ.L / 2) % circ.L + circ.L) % circ.L - circ.L / 2; }
+  else { let d = s - ai.sPrev; d -= Math.round(d / circ.L) * circ.L; ai.prog += d; }
+  ai.sPrev = s;
+  // coincé (mur, arrêt): on le replace sur la ligne
+  if (sp < 20 && ai.prog > 0) ai.stuck += dt; else ai.stuck = 0;
+  if (ai.stuck > 2.2) { const p = line.pts[q.index], p2 = line.pts[(q.index + 3) % n]; k.x = p[0]; k.y = p[1]; k.angle = Math.atan2(p2[1] - p[1], p2[0] - p[0]); k.vx = k.vy = 0; ai.stuck = 0; }
+}
+
+const CORE = { grassAmount, speedProfile, racingLine, makeAI, aiStep, distToTrackNear, collideWallsNear, generateCircuit, CFG, makeKart, stepKart, CIRCUIT, CIRCUITS, medalOf, medalRank, isUnlocked, validateCircuit, buildCircuit, distToTrack, collideWalls, cornerAt, buildTires, trackProgress, makeTimer, setRecord, updateTimer, fmtTime, fmtClock, fmtShort, fmtDelta };
+// END_PHYSICS
+
+/* ===================== JEU / RENDU ===================== */
+if (typeof document !== 'undefined') {
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const FONT = '"Barlow Condensed","Arial Narrow",Arial,sans-serif';
+  try { document.fonts.load('italic 800 30px "Barlow Condensed"'); } catch (e) {}
+
+  // circuit courant (rempli par loadLevel)
+  let level = 0, circ, poly, N, W, RO, tires, G;
+  let curDef = CIRCUITS[0], returnTo = 'menu';   // circuit en cours (intégré ou perso) et écran de retour
+  const circCache = {}, tireCache = {};
+  const levelCirc = i => circCache[CIRCUITS[i].id] || (circCache[CIRCUITS[i].id] = buildCircuit(CIRCUITS[i].spec, 10));
+  const startAngle = () => Math.atan2(poly[1][1] - poly[0][1], poly[1][0] - poly[0][0]);
+  const kart = makeKart(0, 0, 0);
+  let MPSTART = false;
+  let mode = 'menu';   // 'menu' | 'play' | 'pause' | 'custom' | 'edit'
+  const input = { up: false, down: false, left: false, right: false, brake: false };
+  let near = { dist: 0, index: 0 };
+
+  // --- chrono / records / progression / médailles ---
+  let tm = makeTimer(1000), toast = null;
+  const recKey = id => 'kart-record-v2:' + id;
+  const records = {};                      // id -> { best, splits } | null
+  function readRecord(c, i) {
+    const keys = [recKey(c.id)].concat(i === 0 ? ['kart-record-v1'] : []);   // v1 = ancien record du circuit n°1
+    for (const k of keys) {
+      try { const r = JSON.parse(localStorage.getItem(k) || 'null');
+        if (r && isFinite(r.best) && Array.isArray(r.splits) && r.splits.length === 8) return { best: r.best, splits: r.splits }; } catch (e) {}
+    }
+    return null;
+  }
+  function loadRecords() { CIRCUITS.forEach((c, i) => { records[c.id] = readRecord(c, i); }); }
+  const bestOf = i => records[CIRCUITS[i].id] ? records[CIRCUITS[i].id].best : null;
+  const bests = () => CIRCUITS.map((c, i) => bestOf(i));
+  const unlocked = i => isUnlocked(CIRCUITS, i, bests());
+  function saveRecord() {
+    if (curDef.noRecord) return;
+    const id = curDef.id; records[id] = { best: tm.best, splits: tm.bestSplits.slice() };
+    try { localStorage.setItem(recKey(id), JSON.stringify(records[id])); } catch (e) {}
+  }
+  function clearProgress() {
+    try { CIRCUITS.forEach(c => localStorage.removeItem(recKey(c.id))); localStorage.removeItem('kart-record-v1'); } catch (e) {}
+    loadRecords();
+    try { Object.keys(localStorage).filter(k => k.startsWith('kart-ghost-v1:')).forEach(k => localStorage.removeItem(k)); } catch (e) {}
+  }
+  loadRecords();
+
+  // --- réglages (fantôme, ligne idéale, adversaires) ---
+  const SET_KEY = 'kart-settings-v1', LEVELS = [{ name: 'FACILE', skill: 0.76 }, { name: 'NORMAL', skill: 0.86 }, { name: 'EXPERT', skill: 0.93 }];
+  const settings = { ghost: true, line: false, opp: 0, lvl: 1 };
+  try { const o = JSON.parse(localStorage.getItem(SET_KEY) || '{}'); if (o && typeof o === 'object') { settings.ghost = o.ghost !== false; settings.line = o.line === true; settings.opp = [0, 1, 2, 3].includes(o.opp) ? o.opp : 0; settings.lvl = [0, 1, 2].includes(o.lvl) ? o.lvl : 1; } } catch (e) {}
+  const saveSettings = () => { try { localStorage.setItem(SET_KEY, JSON.stringify(settings)); } catch (e) {} };
+  const cycleOpp = () => { settings.opp = (settings.opp + 1) % 4; saveSettings(); };
+  const cycleLvl = () => { settings.lvl = (settings.lvl + 1) % 3; saveSettings(); };
+  const toggleGhost = () => { settings.ghost = !settings.ghost; saveSettings(); };
+  const toggleLine = () => { settings.line = !settings.line; saveSettings(); };
+
+  // --- trajectoire idéale (calculée à la demande, mise en cache par circuit) ---
+  const lineCache = new Map(); let curLine = null;
+  function getLine() {
+    if (curLine) return curLine;
+    const key = curDef.id + '|' + circ.N + '|' + circ.L.toFixed(1) + '|' + circ.hw[0];
+    curLine = lineCache.get(key);
+    if (!curLine) { curLine = racingLine(circ); if (lineCache.size > 12) lineCache.clear(); lineCache.set(key, curLine); }
+    return curLine;
+  }
+
+  // --- fantôme: positions du meilleur tour à 30 Hz ---
+  const GH_DT = 4 / 120, ghostKey = id => 'kart-ghost-v1:' + id;
+  let ghost = null, rec = [], recTick = 0;
+  function ghostIndex(g) {   // progression le long du tour pour chaque échantillon (sert à l'écart en direct)
+    const n = g.s.length / 3, L = circ.L, gs = new Float64Array(n); let mx = -1e9;
+    for (let k = 0; k < n; k++) { const q = distToTrack(poly, g.s[3 * k], g.s[3 * k + 1]); let v = trackProgress(circ, q); if (k < 3 && v > L / 2) v -= L; mx = Math.max(mx, v); gs[k] = mx; }
+    g.gs = gs; return g;
+  }
+  function readGhost(def) {
+    if (def.noRecord) return null;
+    try { const g = JSON.parse(localStorage.getItem(ghostKey(def.id)) || 'null');
+      if (g && Array.isArray(g.s) && g.s.length >= 9 && g.s.length % 3 === 0 && isFinite(g.t) && Math.abs(g.L - circ.L) < 1 && g.s.every(Number.isFinite)) return ghostIndex(g); } catch (e) {}
+    return null;
+  }
+  function saveGhost(time) {
+    const g = { L: +circ.L.toFixed(1), t: time, s: rec.map((v, i) => (i % 3 === 2 ? Math.round(v * 100) / 100 : Math.round(v))) };
+    try { localStorage.setItem(ghostKey(curDef.id), JSON.stringify(g)); } catch (e) {}
+    ghost = ghostIndex(g);
+  }
+  function ghostTick(evs) {
+    for (const e of evs) {
+      if (e.type === 'lap' && e.newBest && !curDef.noRecord) { rec.push(kart.x, kart.y, kart.angle); saveGhost(e.time); }
+      if (e.type === 'start' || e.type === 'lap' || e.type === 'invalid') { rec = [kart.x, kart.y, kart.angle]; recTick = 0; }
+    }
+    if (tm.started && ++recTick % 4 === 0 && rec.length < 30000) rec.push(kart.x, kart.y, kart.angle);
+  }
+  function ghostPose(t) {
+    const g = ghost, n = g.s.length / 3, f = t / GH_DT, k = Math.floor(f);
+    if (f < 0) return null;
+    if (k >= n - 1) return t > g.t + 1.5 ? null : { x: g.s[3 * n - 3], y: g.s[3 * n - 2], angle: g.s[3 * n - 1] };
+    const u = f - k, a = g.s, i = 3 * k; let da = a[i + 5] - a[i + 2]; da = Math.atan2(Math.sin(da), Math.cos(da));
+    return { x: a[i] + (a[i + 3] - a[i]) * u, y: a[i + 1] + (a[i + 4] - a[i + 1]) * u, angle: a[i + 2] + da * u };
+  }
+  function ghostDelta() {   // écart de temps avec le fantôme à la position actuelle (positif = on est derrière)
+    if (!ghost || !ghost.gs || !tm.started || race) return null;
+    const p = trackProgress(circ, near), gs = ghost.gs, n = gs.length;
+    if (p < gs[0] + 30 || p > gs[n - 1] - 30) return null;
+    let lo = 0, hi = n - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (gs[m] <= p) lo = m; else hi = m; }
+    const u = (p - gs[lo]) / Math.max(1e-6, gs[hi] - gs[lo]), tg = (lo + u) * GH_DT;
+    return (tm.t - tm.lapStart) - tg;
+  }
+
+  // --- course contre des adversaires ---
+  let race = null;
+  const AI_LOOK = [{ name: 'BLEU', body: '#9ad1ff', stripe: '#2a6fdb', helmet: '#0b3d91' }, { name: 'VERT', body: '#b8f0c0', stripe: '#1f9d55', helmet: '#0b5d2a' }, { name: 'VIOLET', body: '#e0c8ff', stripe: '#7c3aed', helmet: '#4c1d95' }];
+  function progUpdate(o, sNow) {
+    if (o.sPrev === null) o.prog = ((sNow + circ.L / 2) % circ.L + circ.L) % circ.L - circ.L / 2;
+    else { let d = sNow - o.sPrev; d -= Math.round(d / circ.L) * circ.L; o.prog += d; }
+    o.sPrev = sNow;
+  }
+  function startRace(slotIdx) {
+    const line = getLine(), n = settings.opp, lv = LEVELS[settings.lvl], P = circ.poly, NP = P.length, gi = circ.grid.idx, slots = [[0, -1], [0, 1], [1, -1], [1, 1], [2, -1], [2, 1]];
+    const place = ([row, side]) => { const i = ((gi - row * 5) % NP + NP) % NP, a = P[i], b = P[(i + 1) % NP], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, dx = (b[0] - a[0]) / l, dy = (b[1] - a[1]) / l, off = side * circ.hw[i] * 0.42;
+      return { x: a[0] - dy * off, y: a[1] + dx * off, angle: Math.atan2(dy, dx), idx: i }; };
+    const mul = [1.0, 0.985, 1.012], ais = [];
+    for (let j = 0; j < n; j++) { const q = place(slots[j]), look = AI_LOOK[j];
+      ais.push({ ai: makeAI(circ, line, q.x, q.y, q.angle, { skill: lv.skill * mul[j], dev: (j === 1 ? 1 : -1) * circ.hw[q.idx] * (0.12 + 0.06 * j), idx: q.idx }), look, fin: null }); }
+    const me = place(slots[slotIdx === undefined ? n : slotIdx]); Object.assign(kart, makeKart(me.x, me.y, me.angle));
+    near = distToTrack(poly, kart.x, kart.y);
+    race = { laps: 3, phase: 'count', cd: 3.2, t: 0, ais, order: [], rank: 0, lapTimes: [], me: { prog: 0, sPrev: null, fin: null } };
+    progUpdate(race.me, trackProgress(circ, near));
+    setRecord(tm, null, null);
+  }
+  function kartPairs(ks) {
+    for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) {
+      const a = ks[i], b = ks[j], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy), R = 30;
+      if (d >= R || d < 1e-3) continue;
+      const nx = dx / d, ny = dy / d, ov = (R - d) / 2; a.x -= nx * ov; a.y -= ny * ov; b.x += nx * ov; b.y += ny * ov;
+      const vn = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
+      if (vn > 0) { const jj = vn * 0.6; a.vx -= jj * nx; a.vy -= jj * ny; b.vx += jj * nx; b.vy += jj * ny; }
+    }
+  }
+  const racePos = () => 1 + race.ais.filter(r => r.ai.prog > race.me.prog).length;
+  function raceStep() {
+    race.t += DT;
+    for (const r of race.ais) if (!r.mp) aiStep(r.ai, DT);
+    kartPairs([kart, ...race.ais.filter(r => !r.mp).map(r => r.ai.k)]);
+    progUpdate(race.me, trackProgress(circ, near));
+    const tot = race.laps * circ.L;
+    for (const r of race.ais) if (!r.mp && r.fin === null && r.ai.prog >= tot) { r.fin = race.t; race.order.push(r); }
+    if (race.me.fin === null && race.me.prog >= tot) { race.me.fin = race.t; race.order.push(race.me); race.rank = race.mp ? 1 + race.ais.filter(r => r.mp && r.fin !== null && r.fin < race.me.fin).length : race.order.length; race.phase = 'finish'; race.ft = 0; clearInput(); showToast('ARRIVÉE !  ' + race.rank + (race.rank === 1 ? 'er' : 'e') + ' / ' + (race.ais.length + 1), race.rank === 1 ? '#ffd23f' : '#fff', 4);
+      const fa = makeAI(circ, getLine(), kart.x, kart.y, kart.angle, { skill: 0.5, dev: 0, idx: near.index }); fa.k = kart; race.fa = fa; }
+    if (race.phase === 'finish') { race.ft += DT; if (race.ft >= 3.2) { race.phase = 'done'; mode = 'pause'; pauseSel = 0; clearInput(); } }
+  }
+  const MEDAL_COL = { gold: '#ffd23f', silver: '#cfd6df', bronze: '#d08a4a' };
+  const MEDAL_NAME = { gold: "MÉDAILLE D'OR", silver: "MÉDAILLE D'ARGENT", bronze: 'MÉDAILLE DE BRONZE' };
+  function showToast(text, color, dur) { toast = { text, color, until: tm.t + (dur || 2.2) }; }
+  function handleTimerEvents(evs) {
+    for (const e of evs) {
+      if (race) { if (e.type === 'lap') { race.lapTimes.push(e.time); showToast('TOUR ' + e.n + '  ' + fmtTime(e.time), '#ffd23f', 2.5); } continue; }
+      if (e.type === 'start') showToast('GO !', '#8ee08a', 1.2);
+      else if (e.type === 'split') { if (e.delta !== null) showToast(fmtDelta(e.delta), e.delta <= 0 ? '#6ee7a0' : '#ff7a6b', 2.2); }
+      else if (e.type === 'lap') {
+        if (e.newBest) {
+          const def = curDef, prevBest = e.delta === null ? null : e.time - e.delta;
+          const prevM = medalOf(prevBest, def.medals), newM = medalOf(e.time, def.medals);
+          saveRecord();
+          if (def.medals && medalRank(newM) > medalRank(prevM)) {     // nouvelle médaille (et déblocage éventuel du circuit suivant)
+            const unlock = prevM === null && level >= 0 && level + 1 < CIRCUITS.length;
+            showToast(MEDAL_NAME[newM] + (unlock ? '  ·  CIRCUIT SUIVANT DÉBLOQUÉ' : ''), MEDAL_COL[newM], 5);
+          } else showToast(e.delta === null ? fmtTime(e.time) : 'RECORD  ' + fmtTime(e.time) + '  ' + fmtDelta(e.delta), '#ffd23f', 3.5);
+        } else showToast(fmtTime(e.time) + '  ' + fmtDelta(e.delta), '#ff7a6b', 3.5);
+      }
+      else if (e.type === 'invalid') showToast('TOUR NON VALIDÉ · NOUVEAU TOUR', '#ff7a6b', 2.5);
+      else if (e.type === 'missed') showToast('POINT DE CONTRÔLE RATÉ · TOUR NON VALIDÉ', '#ff7a6b', 4);
+    }
+  }
+  // traces de pneus: tampon circulaire de segments [x1,y1,x2,y2]
+  const MARKS = 4000; let marks = [], markIdx = 0, markTick = 0; const lastW = [null, null, null, null];
+  const WHEELS = [[-14, -14], [-14, 14], [14, -14], [14, 14]]; // AG, AD (arrière), puis avant
+  function addMark(seg) { if (marks.length < MARKS) marks.push(seg); else { marks[markIdx] = seg; markIdx = (markIdx + 1) % MARKS; } }
+  function updateMarks() {
+    const c = Math.cos(kart.angle), sn = Math.sin(kart.angle), onAsphalt = near.dist <= hwNow() + 6, sp = Math.hypot(kart.vx, kart.vy);
+    const rear = onAsphalt && (Math.abs(kart.slip) > 40 || (input.brake && kart.braking && sp > 200));
+    const front = onAsphalt && kart.under > 1.2;
+    WHEELS.forEach(([lx, ly], i) => {
+      const on = i < 2 ? rear : front;
+      if (!on) { lastW[i] = null; return; }
+      const p = [kart.x + lx * c - ly * sn, kart.y + lx * sn + ly * c];
+      if (lastW[i]) addMark([lastW[i][0], lastW[i][1], p[0], p[1]]);
+      lastW[i] = p;
+    });
+  }
+
+  const keymap = { ArrowUp: 'up', KeyW: 'up', KeyZ: 'up', ArrowDown: 'down', KeyS: 'down', ArrowLeft: 'left', KeyA: 'left', KeyQ: 'left', ArrowRight: 'right', KeyD: 'right', Space: 'brake' };
+  const held = new Set();      // touches enfoncées (suivies dans tous les modes: reprise de pause propre)
+  const touchNames = new Set();            // boutons tactiles enfoncés: 'left' 'right' 'up' 'down' 'brake'
+  const touchIds = new Map();              // doigt (pointerId) -> bouton
+  let touchUI = false; try { touchUI = matchMedia('(pointer: coarse)').matches; } catch (e) {}
+  function syncInput() { for (const k of ['up', 'down', 'left', 'right', 'brake']) input[k] = false; for (const c of held) { const k = keymap[c]; if (k) input[k] = true; } for (const k of touchNames) input[k] = true; }
+  const clearInput = () => { for (const k in input) input[k] = false; touchIds.clear(); touchNames.clear(); };
+
+  function loadDef(def, idx, back) {
+    curDef = def; level = idx; returnTo = back || 'menu';
+    if (idx >= 0) { circ = levelCirc(idx); tires = tireCache[def.id] || (tireCache[def.id] = buildTires(circ)); }
+    else { circ = buildCircuit(def.spec, 10); tires = buildTires(circ); }
+    poly = circ.poly; N = poly.length; W = def.spec.halfWidth; RO = def.spec.runoff; G = circ.grid;
+    Object.assign(kart, makeKart(G.x, G.y, G.angle)); marks = []; markIdx = 0; lastW.fill(null);
+    if (!def.noRecord && !(def.id in records)) records[def.id] = readRecord(def, -1);
+    tm = makeTimer(circ.L); const r = def.noRecord ? null : records[def.id]; if (r) setRecord(tm, r.best, r.splits);   // le record du circuit est conservé
+    toast = null; near = { dist: 0, index: 0 }; acc = 0; last = performance.now();
+    curLine = null; race = null; rec = []; recTick = 0; ghost = readGhost(def);
+    if (settings.opp > 0 && !def.noRecord && !MPSTART) startRace();
+    mode = 'play'; syncInput();
+  }
+  const loadLevel = i => loadDef(CIRCUITS[i], i, 'menu');
+  const restartLevel = () => loadDef(curDef, level, returnTo);
+  let menuSel = 0, pauseSel = 0, menuMsg = null, clearArmed = 0;
+  const BACK_LABEL = { menu: 'MENU PRINCIPAL', custom: 'MES CIRCUITS', edit: "RETOUR À L'ÉDITEUR" };
+  const raceDone = () => race && race.phase === 'done';
+  function pauseItems() {
+    const it = [];
+    if (race && race.mp) { if (!raceDone()) it.push({ label: 'REPRENDRE', full: true, action: () => resumeGame() }); it.push({ label: 'RETOUR AU SALON', full: true, action: () => mpBackToLobby() }); it.push({ label: 'MENU PRINCIPAL', full: true, action: () => mpLeave() }); return it; }
+    if (!raceDone()) it.push({ label: 'REPRENDRE', full: true, action: () => resumeGame() });
+    it.push({ label: 'RECOMMENCER', full: true, action: () => restartLevel() });
+    it.push({ label: BACK_LABEL[returnTo], full: true, action: () => toMenu() });
+    it.push({ label: 'FANTÔME : ' + (settings.ghost ? 'OUI' : 'NON'), action: toggleGhost, tog: true });
+    it.push({ label: 'LIGNE : ' + (settings.line ? 'OUI' : 'NON'), action: toggleLine, tog: true });
+    it.push({ label: 'ADVERSAIRES : ' + settings.opp, action: cycleOpp, tog: true });
+    it.push({ label: 'NIVEAU : ' + LEVELS[settings.lvl].name, action: cycleLvl, tog: true, off: settings.opp === 0 });
+    return it;
+  }
+  function pauseGame() { if (mode === 'play') { mode = 'pause'; pauseSel = 0; clearInput(); } }
+  function resumeGame() { if (mode === 'pause') { mode = 'play'; acc = 0; last = performance.now(); syncInput(); } }
+  function toMenu() { mode = returnTo; if (mode === 'menu' && level >= 0) menuSel = level; if (mode === 'edit') edOnReturn(); if (mode === 'custom') cuOnReturn(); clearInput(); }
+  const say = (text, color) => { menuMsg = { text, color: color || '#ffd23f', until: performance.now() + 3200 }; };
+  function startSelected() {
+    if (unlocked(menuSel)) loadLevel(menuSel);
+    else say('VERROUILLÉ : OBTIENS UNE MÉDAILLE SUR « ' + CIRCUITS[menuSel - 1].name.toUpperCase() + ' »', '#ff7a6b');
+  }
+  function activatePause(i) { const it = pauseItems()[i]; if (it) it.action(); }
+  function menuKey(e) {
+    const c = e.code, n = CIRCUITS.length;
+    if (c === 'KeyM') { cuOpen(); return; }
+    if (c === 'KeyJ' && MP.avail) { openLobby(); return; }
+    if (c === 'KeyO' && !e.repeat) { cycleOpp(); return; }
+    if (c === 'KeyP' && !e.repeat) { cycleLvl(); return; }
+    if (c === 'ArrowLeft' || c === 'KeyA' || c === 'KeyQ') menuSel = Math.max(0, menuSel - 1);
+    else if (c === 'ArrowRight' || c === 'KeyD') menuSel = Math.min(n - 1, menuSel + 1);
+    else if (e.repeat) return;
+    else if (c === 'Enter' || c === 'Space') startSelected();
+    else if (c === 'Delete' || c === 'Backspace') {
+      if (performance.now() < clearArmed) { clearProgress(); clearArmed = 0; say('PROGRESSION EFFACÉE', '#9fb3c8'); }
+      else { clearArmed = performance.now() + 3000; say('APPUIE ENCORE SUR SUPPR POUR TOUT EFFACER', '#ff7a6b'); }
+    }
+  }
+  function pauseKey(e) {
+    const c = e.code, n = pauseItems().length;
+    if (c === 'ArrowUp' || c === 'KeyW' || c === 'KeyZ') pauseSel = (pauseSel + n - 1) % n;
+    else if (c === 'ArrowDown' || c === 'KeyS') pauseSel = (pauseSel + 1) % n;
+    else if (e.repeat) return;
+    else if (c === 'Escape') { if (!raceDone()) resumeGame(); }
+    else if (c === 'Enter' || c === 'Space') activatePause(pauseSel);
+    else if (c === 'KeyR') restartLevel();
+  }
+  addEventListener('keydown', e => {
+    if (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
+    if (keymap[e.code] || e.code === 'Escape' || e.code === 'Enter' || e.code === 'Delete' || (e.ctrlKey && e.code === 'KeyS')) e.preventDefault();
+    held.add(e.code);
+    if (mode === 'lobby') return lobbyKey(e);
+    if (mode === 'custom') return customKey(e);
+    if (mode === 'edit') return editKey(e);
+    if (mode === 'menu') return menuKey(e);
+    if (mode === 'pause') return pauseKey(e);
+    syncInput();
+    if (e.repeat) return;
+    if (e.code === 'KeyR') restartLevel(); else if (e.code === 'Escape') pauseGame(); else if (e.code === 'KeyG') toggleGhost(); else if (e.code === 'KeyL') toggleLine();
+  });
+  addEventListener('keyup', e => { held.delete(e.code); if (mode === 'play') syncInput(); });
+  addEventListener('blur', () => { held.clear(); clearInput(); pauseGame(); });   // fenêtre quittée: pause automatique
+
+  // souris: rectangles remplis par le dessin (coordonnées écran en px CSS)
+  const rects = { cards: [], buttons: [] };
+  const hit = (r, x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+  const pos = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  /* ---------- commandes tactiles (jeu) ---------- */
+  function touchLayout() {
+    const W2 = innerWidth, H2 = innerHeight, u = Math.max(58, Math.min(94, Math.min(W2, H2) * 0.2)), m = Math.max(12, u * 0.2), g = u * 0.14, hu = hudU(), L = {};
+    const sw = u * 1.35; L.left = { x: m, y: H2 - m - sw, w: sw, h: sw }; L.right = { x: m + sw + g, y: H2 - m - sw, w: sw, h: sw }; L.u = u; L.g = g;
+    const gas = u * 1.45; L.up = { x: W2 - m - gas, y: H2 - m - gas, w: gas, h: gas };
+    L.brake = { x: L.up.x - g - u * 1.1, y: H2 - m - u * 1.1, w: u * 1.1, h: u * 1.1 };
+    L.down = { x: L.brake.x + u * 0.15, y: L.brake.y - g - u * 0.7, w: u * 0.8, h: u * 0.7 };
+    const pb = 46 * Math.max(0.85, hu); L.pause = { x: W2 - 196 * hu - 20 * hu - pb - 8, y: 20 * hu, w: pb, h: pb }; L.restart = { x: L.pause.x, y: L.pause.y + pb + 8, w: pb, h: pb };
+    L.ghost = { x: L.pause.x - pb - 8, y: L.pause.y, w: pb, h: pb }; L.line = { x: L.pause.x - pb - 8, y: L.restart.y, w: pb, h: pb };
+    return L;
+  }
+  const TOUCH_KEYS = ['up', 'brake', 'left', 'right', 'down', 'pause', 'restart', 'ghost', 'line'], TOUCH_ACT = ['pause', 'restart', 'ghost', 'line'];
+  const tHit = (x, y) => {
+    const L = touchLayout(); for (const k of TOUCH_ACT) if (hit(L[k], x, y)) return k;
+    for (const k of ['down', 'up', 'brake', 'left', 'right']) if (hit(L[k], x, y)) return k;
+    // zones tolérantes: un doigt un peu à côté choisit le bouton le plus proche
+    const zy = innerHeight - L.u * 2.5; if (y < zy) return null;
+    if (x < L.right.x + L.right.w + L.u * 0.6) return x < L.right.x - L.g / 2 ? 'left' : 'right';
+    if (x > L.brake.x - L.u * 0.5) return x >= L.up.x - L.g / 2 ? 'up' : 'brake';
+    return null;
+  };
+  function refreshTouch() { touchNames.clear(); for (const k of touchIds.values()) touchNames.add(k); syncInput(); }
+  function drawTouchControls(s) {
+    const L = touchLayout(); ctx.setTransform(s, 0, 0, s, 0, 0); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const k of TOUCH_KEYS) {
+      const r = L[k], on = k === 'ghost' ? settings.ghost : k === 'line' ? settings.line : touchNames.has(k), cx = r.x + r.w / 2, cy = r.y + r.h / 2, q = Math.min(r.w, r.h), gas = k === 'up';
+      ctx.fillStyle = on ? '#f59e0b' : gas ? 'rgba(245,158,11,.30)' : 'rgba(12,26,44,.55)';
+      ctx.beginPath(); if (gas) ctx.arc(cx, cy, r.w / 2, 0, 7); else ctx.roundRect(r.x, r.y, r.w, r.h, q * 0.22); ctx.fill();
+      ctx.strokeStyle = on ? '#ffd23f' : gas ? '#f59e0b' : 'rgba(255,255,255,.7)'; ctx.lineWidth = 2; ctx.stroke();
+      const ink = on ? '#14202f' : '#fff'; ctx.fillStyle = ink; ctx.strokeStyle = ink; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      if (k === 'left' || k === 'right') {   // triangle centré sur sa boîte englobante
+        const h = q * 0.46, w = q * 0.40, d = k === 'left' ? -1 : 1;
+        ctx.beginPath(); ctx.moveTo(cx + d * w / 2, cy); ctx.lineTo(cx - d * w / 2, cy - h / 2); ctx.lineTo(cx - d * w / 2, cy + h / 2); ctx.closePath(); ctx.fill();
+      } else if (k === 'down') {
+        ctx.lineWidth = Math.max(3, q * 0.1); ctx.beginPath(); ctx.moveTo(cx - q * 0.2, cy - q * 0.1); ctx.lineTo(cx, cy + q * 0.12); ctx.lineTo(cx + q * 0.2, cy - q * 0.1); ctx.stroke();
+      } else if (k === 'ghost') {
+        ctx.lineWidth = Math.max(2, q * 0.06); ctx.setLineDash([q * 0.09, q * 0.07]); ctx.beginPath(); ctx.roundRect(cx - q * 0.26, cy - q * 0.14, q * 0.52, q * 0.28, q * 0.08); ctx.stroke(); ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(cx - q * 0.04, cy, q * 0.05, 0, 7); ctx.fill();
+      } else if (k === 'line') {
+        ctx.lineWidth = Math.max(2.5, q * 0.08); ctx.beginPath(); ctx.moveTo(cx - q * 0.28, cy + q * 0.2); ctx.bezierCurveTo(cx - q * 0.05, cy + q * 0.2, cx - q * 0.05, cy - q * 0.2, cx + q * 0.28, cy - q * 0.2); ctx.stroke();
+      } else if (k === 'pause') {
+        const bw = q * 0.14, bh = q * 0.44; ctx.fillRect(cx - bw * 1.5, cy - bh / 2, bw, bh); ctx.fillRect(cx + bw * 0.5, cy - bh / 2, bw, bh);
+      } else if (k === 'restart') {
+        const rr = q * 0.22; ctx.lineWidth = Math.max(2.5, q * 0.08); ctx.beginPath(); ctx.arc(cx, cy, rr, -Math.PI * 0.35, Math.PI * 1.35); ctx.stroke();
+        const ax = cx + rr * Math.cos(-Math.PI * 0.35), ay = cy + rr * Math.sin(-Math.PI * 0.35); ctx.beginPath(); ctx.moveTo(ax + q * 0.12, ay - q * 0.02); ctx.lineTo(ax + q * 0.01, ay - q * 0.14); ctx.lineTo(ax - q * 0.04, ay + q * 0.04); ctx.closePath(); ctx.fill();
+      } else {
+        ctx.font = `italic 800 ${Math.round(q * (gas ? 0.27 : 0.2))}px ${FONT}`; ctx.fillText(gas ? 'GAZ' : 'FREIN', cx, cy + 1);
+      }
+    }
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  }
+  function drawPortrait() {
+    const s = DPR, W2 = innerWidth, H2 = innerHeight; nameInput.style.display = 'none';
+    ctx.setTransform(s, 0, 0, s, 0, 0); ctx.fillStyle = '#3a5a80'; ctx.fillRect(0, 0, W2, H2);
+    ctx.save(); ctx.translate(W2 / 2, H2 / 2 - 40); ctx.rotate(-0.35 + 0.35 * Math.sin(performance.now() / 500)); ctx.strokeStyle = '#fff'; ctx.lineWidth = 6; ctx.beginPath(); ctx.roundRect(-34, -58, 68, 116, 12); ctx.stroke(); ctx.restore();
+    ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 32px ${FONT}`; ctx.fillText('TOURNE TON TÉLÉPHONE', W2 / 2, H2 / 2 + 70);
+    ctx.font = `italic 700 20px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText('Le jeu se joue en mode paysage', W2 / 2, H2 / 2 + 102); ctx.textAlign = 'left';
+  }
+  addEventListener('contextmenu', e => e.preventDefault());
+  cv.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch') touchUI = true;
+    if (mode !== 'play' || !touchUI) return;
+    const [x, y] = pos(e), k = tHit(x, y); if (!k) return; e.preventDefault();
+    if (k === 'pause') return pauseGame(); if (k === 'restart') return restartLevel(); if (k === 'ghost') return toggleGhost(); if (k === 'line') return toggleLine();
+    touchIds.set(e.pointerId, k); refreshTouch();
+  });
+  cv.addEventListener('pointermove', e => {
+    if (mode !== 'play' || !touchIds.has(e.pointerId)) return;
+    const [x, y] = pos(e), k = tHit(x, y);
+    if (k && !TOUCH_ACT.includes(k)) touchIds.set(e.pointerId, k); else touchIds.delete(e.pointerId);   // glisser d'un bouton à l'autre
+    refreshTouch();
+  });
+  const touchEnd = e => { if (touchIds.delete(e.pointerId)) refreshTouch(); };
+  addEventListener('pointerup', touchEnd); addEventListener('pointercancel', touchEnd);
+  let cuDrag = null, panelDrag = null, pinch = null; const edPts = new Map(); addEventListener('pointerup', () => { cuDrag = null; }); addEventListener('pointercancel', e => { edPts.delete(e.pointerId); if (edPts.size < 2) pinch = null; panelDrag = null; drag = null; });
+
+  cv.addEventListener('pointermove', e => {
+    [mouse.x, mouse.y] = pos(e);
+    if (mode === 'edit' && panelDrag && e.buttons) { const dy = mouse.y - panelDrag.y; if (Math.abs(dy) > 8) panelDrag.moved = true; if (panelDrag.moved) edScroll = Math.max(0, Math.min(Math.max(0, edContentH - innerHeight + EDBAR + 12), panelDrag.s0 - dy)); return; }
+    if (mode === 'edit' && edPts.has(e.pointerId)) {
+      edPts.set(e.pointerId, { x: mouse.x, y: mouse.y });
+      if (pinch && edPts.size >= 2) {
+        const [a, b] = [...edPts.values()], d = Math.hypot(a.x - b.x, a.y - b.y) || 1, mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        const [wx, wy] = s2w(pinch.mx, pinch.my); ed.view.z = Math.max(0.05, Math.min(1.6, ed.view.z * d / pinch.d));
+        const c = edCenter(); ed.view.cx = wx - (mx - c.x) / ed.view.z; ed.view.cy = wy - (my - c.y) / ed.view.z; pinch.d = d; pinch.mx = mx; pinch.my = my; return;
+      }
+    }
+    if (mode === 'menu') rects.cards.forEach((r, i) => { if (hit(r, mouse.x, mouse.y)) menuSel = i; });
+    else if (mode === 'pause') rects.buttons.forEach((r, i) => { if (hit(r, mouse.x, mouse.y)) pauseSel = i; });
+    else if (mode === 'custom') { if (cuDrag && e.buttons) { const dy = mouse.y - cuDrag.y; if (Math.abs(dy) > 6) cuDrag.moved = true; if (cuDrag.moved) cuScroll = Math.max(0, Math.min(Math.max(0, customs.length - cuRows()), cuDrag.s0 - Math.round(dy / cuRowH()))); } else (rects.rows || []).forEach(r => { if (hit(r, mouse.x, mouse.y)) cuSel = r.i; }); }
+    else if (mode === 'edit' && drag) {
+      if (drag.type === 'v' || drag.type === 'm') { const [wx, wy] = s2w(mouse.x, mouse.y); edDragTo(wx, wy); }
+      else { if (Math.hypot(mouse.x - drag.sx, mouse.y - drag.sy) > 4) drag.moved = true; if (drag.moved) { ed.view.cx = drag.cx - (mouse.x - drag.sx) / ed.view.z; ed.view.cy = drag.cy - (mouse.y - drag.sy) / ed.view.z; } }
+    }
+  });
+  cv.addEventListener('pointerdown', e => {
+    [mouse.x, mouse.y] = pos(e);
+    if (mode === 'custom') { if (!uiHit(mouse.x, mouse.y)) cuDrag = { y: mouse.y, s0: cuScroll, moved: false }; return; }
+    if (mode !== 'edit') return;
+    edLayout();
+    if (inPanel(mouse.x, mouse.y)) { panelDrag = { y: mouse.y, s0: edScroll, moved: false }; return; }
+    if (uiHit(mouse.x, mouse.y)) return;
+    if (mouse.y < TOPBAR || mouse.y > innerHeight - EDBAR) return;
+    cv.setPointerCapture && cv.setPointerCapture(e.pointerId);
+    edPts.set(e.pointerId, { x: mouse.x, y: mouse.y });
+    if (edPts.size >= 2) { const [a, b] = [...edPts.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }; drag = null; return; }
+    const km = edPickMark(mouse.x, mouse.y), i = km >= 0 ? -1 : edPick(mouse.x, mouse.y);
+    if (km >= 0) { selectMark(km); drag = { type: 'm', i: km, moved: false }; }
+    else if (i >= 0) { selectVertex(i); drag = { type: 'v', i, moved: false }; }
+    else drag = { type: 'pan', sx: mouse.x, sy: mouse.y, cx: ed.view.cx, cy: ed.view.cy, moved: false };
+  });
+  cv.addEventListener('pointerup', e => {
+    if (mode === 'edit' && panelDrag) { const pd = panelDrag; panelDrag = null; if (!pd.moved) { const [x, y] = pos(e); uiHit(x, y); } return; }
+    if (mode === 'edit' && edPts.has(e.pointerId)) { edPts.delete(e.pointerId); if (pinch) { if (edPts.size < 2) pinch = null; drag = null; return; } }
+    if (mode === 'edit' && drag) { if (drag.type === 'pan' && !drag.moved) { if (ed.tool === 'width') edAddMark(mouse.x, mouse.y); else edInsert(mouse.x, mouse.y); } drag = null; }
+  });
+  cv.addEventListener('wheel', e => {
+    if (mode === 'custom') { e.preventDefault(); cuScroll = Math.max(0, Math.min(Math.max(0, customs.length - cuRows()), cuScroll + (e.deltaY > 0 ? 1 : -1))); return; }
+    if (mode !== 'edit') return; e.preventDefault(); const [x, y] = pos(e); if (inPanel(x, y)) { edScroll = Math.max(0, Math.min(Math.max(0, edContentH - innerHeight + EDBAR + 12), edScroll + e.deltaY)); return; } if (y < TOPBAR) return;
+    const [wx, wy] = s2w(x, y); ed.view.z = Math.max(0.05, Math.min(1.6, ed.view.z * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
+    const c = edCenter(); ed.view.cx = wx - (x - c.x) / ed.view.z; ed.view.cy = wy - (y - c.y) / ed.view.z;
+  }, { passive: false });
+  cv.addEventListener('click', e => {
+    if (mode === 'lobby') { lobbyClick(e.clientX, e.clientY); return; }
+    if (mode === 'menu') { if (rects.fsBtn && hit(rects.fsBtn, e.clientX, e.clientY)) goFullscreen(); else if (rects.oppBtn && hit(rects.oppBtn, e.clientX, e.clientY)) cycleOpp(); else if (rects.lvlBtn && hit(rects.lvlBtn, e.clientX, e.clientY)) { if (settings.opp) cycleLvl(); } else if (rects.myBtn && hit(rects.myBtn, e.clientX, e.clientY)) cuOpen(); else if (rects.mpBtn && hit(rects.mpBtn, e.clientX, e.clientY)) openLobby(); else rects.cards.forEach((r, i) => { if (hit(r, e.clientX, e.clientY)) { menuSel = i; startSelected(); } }); }
+    else if (mode === 'pause') rects.buttons.forEach((r, i) => { if (hit(r, e.clientX, e.clientY)) { pauseSel = i; activatePause(i); } });
+  });
+
+  const dprCap = () => (touchUI ? 1.5 : 2);
+  let DPR = Math.min(window.devicePixelRatio || 1, dprCap());   // plafonné: fluide sur téléphone
+  function resize() { DPR = Math.min(window.devicePixelRatio || 1, dprCap()); cv.width = innerWidth * DPR; cv.height = innerHeight * DPR; }
+  addEventListener('resize', resize); resize();
+
+  const DT = 1 / 120;
+  function hwNow() { return circ.hwAt(near); }
+  function physicsStep() {
+    near = distToTrack(poly, kart.x, kart.y);
+    if (race && race.phase === 'count') { race.cd -= DT; if (race.cd <= 0) { race.phase = 'run'; race.t = 0; } return; }
+    if (race && race.phase === 'finish') aiStep(race.fa, DT); else stepKart(kart, input, DT, near.dist <= hwNow(), grassAmount(near.dist, hwNow()));
+    near = collideWalls(kart, circ);
+    const evs = updateTimer(tm, trackProgress(circ, near), DT);
+    if (!race) ghostTick(evs);
+    handleTimerEvents(evs);
+    if (race) raceStep();
+    if (++markTick % 3 === 0) updateMarks();
+  }
+  let last = performance.now(), acc = 0;
+  function frame(now) {
+    acc += Math.min(0.1, (now - last) / 1000); last = now;
+    if (touchUI && innerHeight > innerWidth) { if (mode === 'play') pauseGame(); drawPortrait(); requestAnimationFrame(frame); return; }
+    if (mode === 'play') { while (acc >= DT) { physicsStep(); acc -= DT; } } else acc = 0;
+    mpFrame();
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  const nrm = i => { const a = poly[(i - 1 + N) % N], b = poly[(i + 1) % N], tx = b[0] - a[0], ty = b[1] - a[1], l = Math.hypot(tx, ty) || 1; return [-ty / l, tx / l]; }; // normale droite
+  function offsetPath(i0, i1, side, off) {
+    ctx.beginPath();
+    for (let i = i0; i <= i1; i++) {
+      const idx = ((i % N) + N) % N, p = poly[idx], r = nrm(idx), o = circ.hw[idx] - off, x = p[0] + r[0] * side * o, y = p[1] + r[1] * side * o;
+      i === i0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+  }
+  function kerb(i0, i1, side) {
+    const w = 16, off = w / 2;
+    ctx.lineCap = 'butt'; ctx.lineWidth = w; ctx.setLineDash([]);
+    offsetPath(i0, i1, side, off); ctx.strokeStyle = '#f4f4f4'; ctx.stroke();
+    offsetPath(i0, i1, side, off); ctx.strokeStyle = '#d93a26'; ctx.setLineDash([14, 14]); ctx.stroke(); ctx.setLineDash([]);
+  }
+  const path = () => { ctx.beginPath(); poly.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath(); };
+  // couche de piste: largeur constante = un seul tracé; largeur variable = segments à bouts ronds (largeur locale), visibles seulement
+  function roadLayer(color, extra, vw, vh) {
+    ctx.strokeStyle = color;
+    if (circ.constW) { path(); ctx.lineWidth = 2 * circ.hw[0] + extra; ctx.stroke(); return; }
+    const mx = vw / 2 + 400, my = vh / 2 + 400;
+    for (let i = 0; i < N; i++) {
+      const a = poly[i], b = poly[(i + 1) % N];
+      if (Math.abs(a[0] - kart.x) > mx || Math.abs(a[1] - kart.y) > my) continue;
+      ctx.lineWidth = 2 * (circ.hw[i] + circ.hw[(i + 1) % N]) / 2 + extra; ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    }
+  }
+
+  function draw() {
+    if (mode === 'menu') { drawMenu(); return; }
+    if (mode === 'lobby') { drawLobby(); return; }
+    if (mode === 'custom') { drawCustom(); return; }
+    if (mode === 'edit') { drawEditor(); return; }
+    const W2 = cv.width, H2 = cv.height, cz = Math.max(0.5, Math.min(1, innerWidth / 1100, innerHeight / 650)), s = DPR * cz, vw = W2 / s, vh = H2 / s;   // petits écrans: on voit plus de piste
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#3a5a80'; ctx.fillRect(0, 0, W2, H2);
+    ctx.setTransform(s, 0, 0, s, W2 / 2 - kart.x * s, H2 / 2 - kart.y * s);
+
+    // trame très légère pour sentir le défilement
+    ctx.strokeStyle = 'rgba(255,255,255,0.035)'; ctx.lineWidth = 2; ctx.beginPath();
+    const g = 100, x0 = Math.floor((kart.x - vw / 2) / g) * g, y0 = Math.floor((kart.y - vh / 2) / g) * g;
+    for (let x = x0; x < kart.x + vw / 2 + g; x += g) { ctx.moveTo(x, y0); ctx.lineTo(x, y0 + vh + 2 * g); }
+    for (let y = y0; y < kart.y + vh / 2 + g; y += g) { ctx.moveTo(x0, y); ctx.lineTo(x0 + vw + 2 * g, y); }
+    ctx.stroke();
+
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    // zone de dégagement + mur (union de disques le long de la piste: pas de boucle dans les virages serrés)
+    roadLayer('#a9bdd6', 2 * RO + 5, vw, vh);
+    roadLayer('#33506f', 2 * RO, vw, vh);
+
+    // pneus
+    for (const t of tires) {
+      if (Math.abs(t[0] - kart.x) > vw / 2 + 20 || Math.abs(t[1] - kart.y) > vh / 2 + 20) continue;
+      ctx.fillStyle = '#14171c'; ctx.beginPath(); ctx.arc(t[0], t[1], 9, 0, 7); ctx.fill();
+      ctx.strokeStyle = '#59616e'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(t[0], t[1], 5.2, 0, 7); ctx.stroke();
+      ctx.fillStyle = '#272b33'; ctx.beginPath(); ctx.arc(t[0], t[1], 2.2, 0, 7); ctx.fill();
+    }
+
+    // asphalte avec filets blancs de bord
+    roadLayer('#f4f6f8', 0, vw, vh);
+    roadLayer('#2b2f38', -6, vw, vh);
+
+    // vibreurs: intérieur du virage sur tout l'arc, extérieur à la sortie
+    for (const c of circ.corners) {
+      kerb(c.i0 - 2, c.i1 + 2, c.dir);
+      kerb(Math.round((c.i0 + c.i1) / 2 + (c.i1 - c.i0) * 0.15), c.i1 + 8, -c.dir);
+    }
+
+    // ligne de départ
+    { const a = startAngle(); ctx.save(); ctx.translate(poly[0][0], poly[0][1]); ctx.rotate(a);
+      const hw0 = circ.hw[0], cells = Math.max(6, Math.round(hw0 / 9) * 2), ch = (2 * hw0 - 6) / cells;
+      for (let i = 0; i < cells; i++) for (let j = 0; j < 2; j++) { ctx.fillStyle = (i + j) % 2 ? '#f4f6f8' : '#14171c'; ctx.fillRect(-9 + j * 9, -hw0 + 3 + i * ch, 9, ch); }
+      ctx.restore(); }
+
+    // traces de pneus
+    ctx.lineCap = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(8,10,14,.5)'; ctx.beginPath();
+    for (const m of marks) {
+      if (Math.abs(m[0] - kart.x) > vw / 2 + 30 || Math.abs(m[1] - kart.y) > vh / 2 + 30) continue;
+      ctx.moveTo(m[0], m[1]); ctx.lineTo(m[2], m[3]);
+    }
+    ctx.stroke();
+
+    if (settings.line) drawRacingLine(vw, vh);
+    if (settings.ghost && ghost && tm.started && !race) { const gp = ghostPose(tm.t - tm.lapStart); if (gp) drawKartSprite({ x: gp.x, y: gp.y, angle: gp.angle, steer: 0, braking: false }, { body: '#cfe8ff', stripe: '#4a90e2', helmet: '#7cc0ff', alpha: 0.5, noShadow: true }); }
+    if (race) for (const r of race.ais) { const k = r.ai.k; if (Math.abs(k.x - kart.x) < vw / 2 + 60 && Math.abs(k.y - kart.y) < vh / 2 + 60) { drawKartSprite(k, r.look); if (r.mp) { ctx.save(); ctx.font = `italic 800 15px ${FONT}`; ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(12,26,44,.75)'; const tw = ctx.measureText(r.name).width + 12; ctx.beginPath(); ctx.roundRect(k.x - tw / 2, k.y - 46, tw, 20, 6); ctx.fill(); ctx.fillStyle = r.look.stripe === '#12151a' ? '#fff' : '#fff'; ctx.fillText(r.name, k.x, k.y - 31); ctx.restore(); } } }
+    drawKartSprite(kart, {});
+    if (race && (race.phase === 'count' || race.t < 0.9)) {   // feux de départ: posés sur la piste, entre la 1re rangée de la grille et la ligne
+      const gi = circ.grid.idx, gap = ((N - gi) % N) || N, mid = poly[(gi + Math.floor(gap / 2)) % N];
+      const cnt = race.phase === 'count', txt = cnt ? String(Math.max(1, Math.min(3, Math.ceil(race.cd - 0.2)))) : 'GO !', a = cnt ? 1 : Math.max(0, 1 - race.t / 0.9);
+      ctx.save(); ctx.globalAlpha = a; ctx.textAlign = 'center'; ctx.font = `italic 800 ${cnt ? 150 : 120}px ${FONT}`; ctx.lineWidth = 12; ctx.strokeStyle = 'rgba(12,26,44,.85)'; ctx.lineJoin = 'round';
+      ctx.strokeText(txt, mid[0], mid[1] + 48); ctx.fillStyle = cnt ? '#fff' : '#8ee08a'; ctx.fillText(txt, mid[0], mid[1] + 48); ctx.restore();
+    }
+
+    drawHUD(DPR);
+    if (touchUI && mode === 'play') drawTouchControls(DPR);
+    if (mode === 'pause') drawPause(DPR);
+  }
+
+  function drawKartSprite(k, o) {
+    ctx.save(); ctx.translate(k.x, k.y); ctx.rotate(k.angle); if (o.alpha) ctx.globalAlpha = o.alpha;
+    if (!o.noShadow) { ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.roundRect(-18, -9, 42, 26, 8); ctx.fill(); }
+    ctx.fillStyle = '#12151a';
+    const sa = (k.steer || 0) * 0.5;
+    [[-14, -14, 0], [-14, 14, 0], [14, -14, sa], [14, 14, sa]].forEach(([x, y, r]) => { ctx.save(); ctx.translate(x, y); ctx.rotate(r); ctx.beginPath(); ctx.roundRect(-7, -3.5, 14, 7, 2); ctx.fill(); ctx.restore(); });
+    ctx.fillStyle = '#12151a'; ctx.fillRect(-25, -13, 5, 26); ctx.fillRect(19, -12, 5, 24);              // ailerons
+    ctx.fillStyle = o.body || '#f1f3f6'; ctx.beginPath(); ctx.roundRect(-20, -10, 40, 20, 6); ctx.fill();   // carrosserie
+    ctx.fillStyle = o.stripe || '#e63946'; ctx.fillRect(-20, -2.5, 40, 5);                                   // bande
+    if (k.braking) { ctx.fillStyle = '#ff2d2d'; ctx.fillRect(-26, -12, 3, 8); ctx.fillRect(-26, 4, 3, 8); ctx.fillStyle = 'rgba(255,45,45,.35)'; ctx.beginPath(); ctx.arc(-26, 0, 17, 0, 7); ctx.fill(); }
+    ctx.fillStyle = o.helmet || '#ff9f1c'; ctx.beginPath(); ctx.arc(-3, 0, 6, 0, 7); ctx.fill();            // casque
+    ctx.fillStyle = '#12151a'; ctx.fillRect(1, -3, 3, 6);                                                    // visière
+    ctx.restore();
+  }
+  // trajectoire idéale: vert = plein gaz, jaune/orange = on lève un peu, rouge = on freine
+  function drawRacingLine(vw, vh) {
+    const L = getLine(), n = L.pts.length, mx = vw / 2 + 80, my = vh / 2 + 80, cols = ['#6ee7a0', '#c8e86b', '#ffb02e', '#ff2d2d'], seg = [[], [], [], []];
+    for (let i = 0; i < n; i++) {
+      const a = L.pts[i], b = L.pts[(i + 1) % n]; if (Math.abs(a[0] - kart.x) > mx || Math.abs(a[1] - kart.y) > my) continue;
+      const r = L.v[i] / CFG.maxFwd, br = L.v[(i + 1) % n] < L.v[i] - 1.2, c = br ? 3 : r >= 0.95 ? 0 : r >= 0.8 ? 1 : 2; seg[c].push(a, b);
+    }
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(8,14,24,.5)'; ctx.lineWidth = 12; ctx.beginPath(); seg.forEach(q => { for (let k = 0; k < q.length; k += 2) { ctx.moveTo(q[k][0], q[k][1]); ctx.lineTo(q[k + 1][0], q[k + 1][1]); } }); ctx.stroke();
+    seg.forEach((q, c) => { if (!q.length) return; ctx.lineWidth = c === 3 ? 8 : 6; ctx.strokeStyle = cols[c]; ctx.beginPath(); for (let k = 0; k < q.length; k += 2) { ctx.moveTo(q[k][0], q[k][1]); ctx.lineTo(q[k + 1][0], q[k + 1][1]); } ctx.stroke(); });
+  }
+
+  const hudU = () => Math.max(0.58, Math.min(1, innerHeight / 560, innerWidth / 860));
+  function drawHUD(s) {
+    const hu = hudU(); ctx.setTransform(s * hu, 0, 0, s * hu, 0, 0); const IW = window.innerWidth / hu, IH = window.innerHeight / hu;
+    const sp = Math.hypot(kart.vx, kart.vy), c = cornerAt(circ, near.index), on = kart.onTrack;
+    const oversteer = kart.rg < 0.75 || Math.abs(kart.slip) > 55, understeer = kart.under > 1.15;
+    const label = !on ? 'HORS PISTE' : oversteer ? 'SURVIRAGE' : understeer ? 'SOUS-VIRAGE' : c ? (c.dir > 0 ? 'VIRAGE À DROITE' : 'VIRAGE À GAUCHE') : 'LIGNE DROITE';
+    // étiquette d'état
+    ctx.fillStyle = !on || oversteer ? '#ee5a3c' : understeer ? '#facc15' : '#f59e0b'; ctx.beginPath(); ctx.roundRect(22, 22, 36, 36, 6); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.fillRect(30, 37, 20, 5);
+    ctx.font = `italic 800 30px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(label, 68, 50);
+    // vitesse
+    ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText('V I T E S S E', 24, 90);
+    ctx.font = `italic 800 54px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(Math.round(sp * 0.3), 22, 138);
+    const w = ctx.measureText(Math.round(sp * 0.3)).width;
+    ctx.font = `italic 800 24px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillText('km/h', 30 + w, 138);
+    let hy = 168;
+    if (race) { const pos = race.phase === 'done' ? race.rank : racePos(); ctx.fillStyle = 'rgba(12,26,44,.6)'; ctx.beginPath(); ctx.roundRect(14, hy - 4, 128, 48, 10); ctx.fill(); ctx.font = `italic 800 44px ${FONT}`; ctx.fillStyle = '#ffd23f'; ctx.fillText(pos + (pos === 1 ? 'er' : 'e'), 22, hy + 30); const pw2 = ctx.measureText(pos + (pos === 1 ? 'er' : 'e')).width; ctx.font = `italic 800 22px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.fillText('/ ' + (race.ais.length + 1), 30 + pw2, hy + 30); }
+
+    // chrono: petite barre en haut au centre (secondes entières, records en jaune)
+    { const gd = ghostDelta(), started = tm.started, cur = started ? tm.t - tm.lapStart : 0, GOLD = '#ffd23f', cx = IW / 2;
+      const tag = race ? 'TOUR ' + Math.min(race.laps, Math.max(1, Math.floor(race.me.prog / circ.L) + 1)) + '/' + race.laps : started ? 'TOUR ' + tm.lap : 'TOUR –', clock = fmtClock(cur), bestTxt = tm.best !== null ? fmtTime(tm.best) : null;
+      ctx.font = `italic 700 15px ${FONT}`; const w1 = ctx.measureText(tag).width;
+      ctx.font = `italic 800 34px ${FONT}`; const w2 = ctx.measureText(clock).width;
+      const bm = tm.best !== null ? medalOf(tm.best, curDef.medals) : null;
+      ctx.font = `italic 700 17px ${FONT}`; const w3 = bestTxt ? ctx.measureText('MEILLEUR ' + bestTxt).width + (bm ? 20 : 0) : 0;
+      const pad = 16, gap = 18, total = pad * 2 + w1 + gap + w2 + (bestTxt ? gap + w3 : 0), y0 = 14, h = 46;
+      const x0 = Math.max(Math.min(cx - total / 2, IW - 216 - total), 360), bx0 = x0 + total / 2;   // centré si la place le permet
+      ctx.fillStyle = 'rgba(12,26,44,.72)'; ctx.beginPath(); ctx.roundRect(x0, y0, total, h, 12); ctx.fill();
+      let x = x0 + pad;
+      ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.fillText(tag, x, y0 + 29); x += w1 + gap;
+      ctx.font = `italic 800 34px ${FONT}`; ctx.fillStyle = tm.bad && !race ? '#ff7a6b' : started ? '#fff' : 'rgba(255,255,255,.45)'; ctx.fillText(clock, x, y0 + 35); x += w2 + gap;
+      if (bestTxt) { ctx.font = `italic 700 17px ${FONT}`; let bx2 = x; if (bm) { medalDot(x + 7, y0 + 24, 7, MEDAL_COL[bm], true); bx2 += 20; } ctx.fillStyle = GOLD; ctx.fillText('MEILLEUR ' + bestTxt, bx2, y0 + 29); }
+      ctx.textAlign = 'center';
+      if (toast && tm.t < toast.until) {   // résultat d'un point de contrôle / d'un tour, sous la barre
+        ctx.font = `italic 800 30px ${FONT}`; const w4 = ctx.measureText(toast.text).width;
+        ctx.fillStyle = 'rgba(12,26,44,.8)'; ctx.beginPath(); ctx.roundRect(bx0 - w4 / 2 - 16, y0 + h + 8, w4 + 32, 44, 10); ctx.fill();
+        ctx.fillStyle = toast.color; ctx.fillText(toast.text, bx0, y0 + h + 40);
+      } else if (tm.bad && !race) {
+        ctx.font = `italic 800 20px ${FONT}`; ctx.fillStyle = '#ff7a6b'; ctx.fillText('TOUR NON VALIDÉ · POINT RATÉ', bx0, y0 + h + 28);
+      } else if (settings.ghost && gd !== null) {
+        ctx.font = `italic 800 22px ${FONT}`; ctx.fillStyle = gd <= 0 ? '#6ee7a0' : '#ff7a6b'; ctx.fillText('FANTÔME  ' + fmtDelta(gd), bx0, y0 + h + 28);
+      } else if (!started && !race) {
+        ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = GOLD; ctx.fillText('PASSE LA LIGNE POUR LANCER LE CHRONO', bx0, y0 + h + 24);
+      }
+      ctx.textAlign = 'left'; }
+
+    // mini-carte
+    const bx = IW - 196, by = 20, bw = 176, bh = 120;
+    let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+    for (const p of poly) { minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); }
+    const sc = Math.min((bw - 16) / (maxX - minX), (bh - 16) / (maxY - minY)), ox = bx + bw / 2 - (minX + maxX) / 2 * sc, oy = by + bh / 2 - (minY + maxY) / 2 * sc;
+    ctx.fillStyle = 'rgba(15,30,50,.55)'; ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 8); ctx.fill();
+    ctx.beginPath(); poly.forEach((p, i) => i ? ctx.lineTo(ox + p[0] * sc, oy + p[1] * sc) : ctx.moveTo(ox + p[0] * sc, oy + p[1] * sc)); ctx.closePath();
+    ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 3; ctx.stroke();
+    if (race) for (const r of race.ais) { ctx.fillStyle = r.look.stripe; ctx.beginPath(); ctx.arc(ox + r.ai.k.x * sc, oy + r.ai.k.y * sc, 3.5, 0, 7); ctx.fill(); }
+    ctx.fillStyle = '#f59e0b'; ctx.beginPath(); ctx.arc(ox + kart.x * sc, oy + kart.y * sc, 4.5, 0, 7); ctx.fill();
+
+    // aide
+    if (!touchUI) { const help = 'FLÈCHES / ZQSD : CONDUIRE   ESPACE : FREIN   R : DÉPART   G : FANTÔME   L : LIGNE IDÉALE   ÉCHAP : PAUSE';
+      ctx.font = `italic 700 16px ${FONT}`; const hw = ctx.measureText(help).width;
+      ctx.fillStyle = 'rgba(12,26,44,.7)'; ctx.beginPath(); ctx.roundRect(14, IH - 48, hw + 24, 32, 8); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillText(help, 26, IH - 26); }
+    ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.textAlign = 'right'; ctx.fillText((level >= 0 ? 'CIRCUIT ' + (level + 1) : 'MES CIRCUITS') + ' · ' + curDef.name.toUpperCase(), IW - 20, by + bh + 22); ctx.textAlign = 'left';
+  }
+
+  /* ---------- menu principal et pause ---------- */
+  function medalDot(x, y, r, col, filled) {
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 7);
+    if (filled) { ctx.fillStyle = col; ctx.fill(); ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 2; ctx.stroke(); }
+    else { ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 2; ctx.stroke(); }
+  }
+  function drawMedals(x, y, w, def, best) {          // 3 pastilles + temps cibles (pleines si atteintes)
+    ['gold', 'silver', 'bronze'].forEach((k, i) => {
+      const cx = x + (w / 3) * i + w / 6, got = best !== null && best <= def.medals[k];
+      medalDot(cx, y, 11, MEDAL_COL[k], got);
+      ctx.textAlign = 'center'; ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = got ? '#fff' : 'rgba(255,255,255,.65)';
+      ctx.fillText(fmtShort(def.medals[k]), cx, y + 32);
+    });
+    ctx.textAlign = 'left';
+  }
+  function wrapText(text, maxW) {
+    const out = []; let line = '';
+    for (const w of text.split(' ')) { const t = line ? line + ' ' + w : w; if (ctx.measureText(t).width > maxW && line) { out.push(line); line = w; } else line = t; }
+    if (line) out.push(line); return out;
+  }
+  function drawLock(cx, cy) {
+    ctx.fillStyle = '#cfd6df'; ctx.beginPath(); ctx.roundRect(cx - 18, cy - 2, 36, 28, 5); ctx.fill();
+    ctx.strokeStyle = '#cfd6df'; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(cx, cy - 2, 12, Math.PI, 0); ctx.stroke();
+    ctx.fillStyle = '#33506f'; ctx.beginPath(); ctx.arc(cx, cy + 11, 4, 0, 7); ctx.fill();
+  }
+  const fsOK = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+  function goFullscreen() { try { const el = document.documentElement, f = el.requestFullscreen || el.webkitRequestFullscreen; const r = f.call(el); const lock = () => { try { screen.orientation.lock('landscape').catch(() => {}); } catch (e) {} }; if (r && r.then) r.then(lock, () => {}); else lock(); } catch (e) {} }
+  function drawMenu() {
+    const s = DPR, W2 = innerWidth, H2 = innerHeight, cp = H2 < 520, DW = cp ? 900 : 1000, DH = cp ? 460 : 668;
+    const sc = Math.min(W2 / DW, H2 / DH, 1.4), ox = (W2 - DW * sc) / 2, oy = (H2 - DH * sc) / 2;
+    ctx.setTransform(s, 0, 0, s, 0, 0); ctx.fillStyle = '#3a5a80'; ctx.fillRect(0, 0, W2, H2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.035)'; ctx.lineWidth = 2; ctx.beginPath();
+    for (let x = 0; x < W2; x += 100) { ctx.moveTo(x, 0); ctx.lineTo(x, H2); } for (let y = 0; y < H2; y += 100) { ctx.moveTo(0, y); ctx.lineTo(W2, y); } ctx.stroke();
+    ctx.setTransform(s * sc, 0, 0, s * sc, s * ox, s * oy);        // on dessine dans un repère 1000 × 660, mis à l'échelle
+    ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 ${cp ? 60 : 88}px ${FONT}`; ctx.fillText('KARTING', DW / 2, cp ? 64 : 104);
+    if (!cp) { ctx.font = `italic 700 20px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText('C H O I S I S   T O N   C I R C U I T', DW / 2, 142); }
+    // médailles obtenues (total)
+    { let tot = 0; CIRCUITS.forEach((c, i) => { tot += medalRank(medalOf(bestOf(i), c.medals)); });
+      ctx.textAlign = 'right'; ctx.font = `italic 800 22px ${FONT}`; ctx.fillStyle = '#ffd23f'; ctx.fillText('MÉDAILLES  ' + tot + ' / ' + CIRCUITS.length * 3, DW - 24 - (fsOK ? 52 : 0), cp ? 38 : 40); }
+
+    const n = CIRCUITS.length, cw = cp ? 270 : 300, gap = cp ? 20 : 30, ch = cp ? 292 : 400, x0 = (DW - (cw * n + gap * (n - 1))) / 2, y0 = cp ? 92 : 170;
+    rects.cards = [];
+    if (fsOK) { const bx = DW - 24 - 40, by = cp ? 12 : 16, bw = 40; rects.fsBtn = { x: ox + bx * sc, y: oy + by * sc, w: bw * sc, h: bw * sc };
+      ctx.fillStyle = 'rgba(255,255,255,.14)'; ctx.beginPath(); ctx.roundRect(bx, by, bw, bw, 9); ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.beginPath();
+      [[bx + 11, by + 18, bx + 11, by + 11, bx + 18, by + 11], [bx + 22, by + 11, bx + 29, by + 11, bx + 29, by + 18], [bx + 29, by + 22, bx + 29, by + 29, bx + 22, by + 29], [bx + 18, by + 29, bx + 11, by + 29, bx + 11, by + 22]].forEach(q => { ctx.moveTo(q[0], q[1]); ctx.lineTo(q[2], q[3]); ctx.lineTo(q[4], q[5]); }); ctx.stroke(); } else rects.fsBtn = null;
+    { const bx = 24, by = cp ? 14 : 26, bw = 136, bh = cp ? 36 : 40; rects.myBtn = { x: ox + bx * sc, y: oy + by * sc, w: bw * sc, h: bh * sc };
+      const hov = mouse.x >= rects.myBtn.x && mouse.x <= rects.myBtn.x + rects.myBtn.w && mouse.y >= rects.myBtn.y && mouse.y <= rects.myBtn.y + rects.myBtn.h;
+      ctx.fillStyle = hov ? 'rgba(255,255,255,.24)' : 'rgba(255,255,255,.13)'; ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 9); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = `italic 800 ${cp ? 16 : 18}px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText('MES CIRCUITS', bx + bw / 2, by + (cp ? 25 : 27)); ctx.textAlign = 'left'; }
+    rects.mpBtn = null;
+    if (MP.avail) { const bx = 24 + 136 + 8, by = cp ? 14 : 26, bw = 136, bh = cp ? 36 : 40; rects.mpBtn = { x: ox + bx * sc, y: oy + by * sc, w: bw * sc, h: bh * sc };
+      const hov = mouse.x >= rects.mpBtn.x && mouse.x <= rects.mpBtn.x + rects.mpBtn.w && mouse.y >= rects.mpBtn.y && mouse.y <= rects.mpBtn.y + rects.mpBtn.h;
+      ctx.fillStyle = hov ? 'rgba(245,158,11,.5)' : 'rgba(245,158,11,.3)'; ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 9); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = `italic 800 ${cp ? 16 : 18}px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText('MULTIJOUEUR', bx + bw / 2, by + (cp ? 25 : 27)); ctx.textAlign = 'left'; }
+    CIRCUITS.forEach((def, i) => {
+      const x = x0 + i * (cw + gap), sel = i === menuSel, lock = !unlocked(i), y = y0 - (sel ? 8 : 0), best = bestOf(i), bm = medalOf(best, def.medals);
+      rects.cards.push({ x: ox + x * sc, y: oy + y0 * sc, w: cw * sc, h: ch * sc });
+      ctx.save();
+      ctx.fillStyle = 'rgba(12,26,44,.86)'; ctx.beginPath(); ctx.roundRect(x, y, cw, ch, 16); ctx.fill();
+      if (sel) { ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 5; ctx.stroke(); }
+      // mini-carte du circuit
+      const P = levelCirc(i).poly; let a = 1e9, b = -1e9, c2 = 1e9, d = -1e9;
+      for (const p of P) { a = Math.min(a, p[0]); b = Math.max(b, p[0]); c2 = Math.min(c2, p[1]); d = Math.max(d, p[1]); }
+      const mw = cw - 40, mh = cp ? 100 : 130, ms = Math.min(mw / (b - a), mh / (d - c2)), mx = x + cw / 2 - (a + b) / 2 * ms, my = y + (cp ? 14 : 20) + mh / 2 - (c2 + d) / 2 * ms;
+      const tr = () => { ctx.beginPath(); P.forEach((p, k) => k ? ctx.lineTo(mx + p[0] * ms, my + p[1] * ms) : ctx.moveTo(mx + p[0] * ms, my + p[1] * ms)); ctx.closePath(); };
+      ctx.lineJoin = 'round'; tr(); ctx.strokeStyle = lock ? 'rgba(255,255,255,.25)' : '#e8eef5'; ctx.lineWidth = 8; ctx.stroke();
+      tr(); ctx.strokeStyle = '#2b2f38'; ctx.lineWidth = 4.5; ctx.stroke();
+      ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.arc(mx + P[0][0] * ms, my + P[0][1] * ms, 5, 0, 7); ctx.fill();
+      // nom, description
+      ctx.textAlign = 'left'; ctx.fillStyle = lock ? 'rgba(255,255,255,.55)' : '#fff'; ctx.font = `italic 800 ${cp ? 30 : 34}px ${FONT}`; ctx.fillText(def.name.toUpperCase(), x + 20, y + (cp ? 146 : 196));
+      if (!cp) {
+        ctx.font = `italic 700 16px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.7)';
+        wrapText(lock ? 'Obtiens une médaille sur « ' + CIRCUITS[i - 1].name + ' » pour débloquer ce circuit.' : def.blurb, cw - 40).slice(0, 2).forEach((l, k) => ctx.fillText(l, x + 20, y + 222 + k * 19));
+        // difficulté
+        ctx.font = `italic 700 14px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.fillText('DIFFICULTÉ', x + 20, y + 276);
+        for (let k = 0; k < 3; k++) { ctx.beginPath(); ctx.arc(x + 112 + k * 20, y + 271, 6.5, 0, 7); ctx.fillStyle = k < def.difficulty ? '#f59e0b' : 'rgba(255,255,255,.2)'; ctx.fill(); }
+      } else if (lock) { ctx.font = `italic 700 14px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.fillText('Médaille requise : ' + CIRCUITS[i - 1].name, x + 20, y + 166); }
+      else { ctx.font = `italic 700 14px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.fillText('DIFFICULTÉ', x + 20, y + 168); for (let k = 0; k < 3; k++) { ctx.beginPath(); ctx.arc(x + 112 + k * 20, y + 163, 6, 0, 7); ctx.fillStyle = k < def.difficulty ? '#f59e0b' : 'rgba(255,255,255,.2)'; ctx.fill(); } }
+      // médailles cibles et record
+      const ym = cp ? 202 : 318, yr = cp ? 270 : 386;
+      drawMedals(x + 20, y + ym, cw - 40, def, best);
+      ctx.textAlign = 'left'; ctx.font = `italic 800 19px ${FONT}`;
+      if (best !== null) { if (bm) medalDot(x + 28, y + yr - 6, 8, MEDAL_COL[bm], true); ctx.fillStyle = '#ffd23f'; ctx.fillText('RECORD  ' + fmtTime(best), x + (bm ? 44 : 20), y + yr); }
+      else { ctx.fillStyle = 'rgba(255,255,255,.5)'; ctx.fillText('AUCUN RECORD', x + 20, y + yr); }
+      if (lock) { ctx.fillStyle = 'rgba(12,26,44,.62)'; ctx.beginPath(); ctx.roundRect(x, y, cw, ch, 16); ctx.fill(); drawLock(x + cw / 2, y + (cp ? 56 : 70)); }
+      ctx.restore();
+    });
+    { const by = cp ? 392 : 584, bh = cp ? 28 : 34, bw = cp ? 250 : 270, g = 16, bx1 = DW / 2 - g / 2 - bw, bx2 = DW / 2 + g / 2;
+      const btn = (x, label, off) => { ctx.fillStyle = 'rgba(12,26,44,.7)'; ctx.beginPath(); ctx.roundRect(x, by, bw, bh, 9); ctx.fill(); ctx.strokeStyle = off ? 'rgba(255,255,255,.2)' : 'rgba(255,210,63,.7)'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = off ? 'rgba(255,255,255,.45)' : '#fff'; ctx.font = `italic 800 ${cp ? 15 : 17}px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText(label, x + bw / 2, by + bh / 2 + (cp ? 5 : 6)); };
+      btn(bx1, 'ADVERSAIRES : ' + (settings.opp || 'AUCUN') + (touchUI ? '' : '  (O)'), settings.opp === 0); btn(bx2, 'NIVEAU : ' + LEVELS[settings.lvl].name + (touchUI ? '' : '  (P)'), settings.opp === 0);
+      rects.oppBtn = { x: ox + bx1 * sc, y: oy + by * sc, w: bw * sc, h: bh * sc }; rects.lvlBtn = { x: ox + bx2 * sc, y: oy + by * sc, w: bw * sc, h: bh * sc }; }
+    ctx.textAlign = 'center';
+    const now = performance.now();
+    if (menuMsg && now < menuMsg.until) { ctx.font = `italic 800 22px ${FONT}`; ctx.fillStyle = menuMsg.color; ctx.fillText(menuMsg.text, DW / 2, cp ? 440 : 638); }
+    ctx.font = `italic 700 17px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.8)';
+    ctx.fillText(touchUI ? 'TOUCHE UN CIRCUIT POUR JOUER' : '← →  CHOISIR    ENTRÉE : JOUER    M : MES CIRCUITS    J : MULTIJOUEUR    O / P : ADVERSAIRES / NIVEAU    SUPPR : EFFACER', DW / 2, cp ? 454 : 658);
+    ctx.textAlign = 'left';
+  }
+  function drawPause(s) {
+    const items = pauseItems(), rows = items.filter(it => it.full).length + Math.ceil(items.filter(it => !it.full).length / 2);
+    const done = raceDone(), pw = 440, ph = 232 + rows * 58 + 58;
+    const k = Math.min(1, (innerHeight - 12) / ph, (innerWidth - 12) / pw), W2 = innerWidth / k, H2 = innerHeight / k, px = (W2 - pw) / 2, py = Math.max(6, (H2 - ph) / 2), def = curDef, best = def.noRecord ? null : (records[def.id] ? records[def.id].best : null);
+    ctx.setTransform(s * k, 0, 0, s * k, 0, 0);
+    ctx.fillStyle = 'rgba(8,16,28,.62)'; ctx.fillRect(0, 0, W2, H2);
+    ctx.fillStyle = 'rgba(12,26,44,.96)'; ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 16); ctx.fill();
+    ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 56px ${FONT}`; ctx.fillText(done ? 'ARRIVÉE' : 'PAUSE', px + pw / 2, py + 68);
+    ctx.font = `italic 700 19px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText((level >= 0 ? 'CIRCUIT ' + (level + 1) : 'MES CIRCUITS') + ' · ' + def.name.toUpperCase(), px + pw / 2, py + 98);
+    if (done) {
+      const nT = race.ais.length + 1, r = race.rank;
+      ctx.font = `italic 800 60px ${FONT}`; ctx.fillStyle = r === 1 ? '#ffd23f' : r === 2 ? '#dfe6ee' : r === 3 ? '#d08a4a' : '#fff'; ctx.fillText(r + (r === 1 ? 'er' : 'e') + ' / ' + nT, px + pw / 2, py + 168);
+      ctx.font = `italic 800 19px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.8)'; const bl = race.lapTimes.length ? Math.min(...race.lapTimes) : null;
+      ctx.fillText('TEMPS  ' + fmtTime(race.me.fin) + (bl !== null ? '   ·   MEILLEUR TOUR  ' + fmtTime(bl) : ''), px + pw / 2, py + 204, pw - 24);
+    } else {
+      if (def.medals) drawMedals(px + 30, py + 140, pw - 60, def, best);
+      ctx.textAlign = 'center'; ctx.font = `italic 800 19px ${FONT}`; ctx.fillStyle = best !== null ? '#ffd23f' : 'rgba(255,255,255,.5)';
+      ctx.fillText(race ? 'COURSE ' + race.laps + ' TOURS · ' + LEVELS[settings.lvl].name : best !== null ? 'MEILLEUR  ' + fmtTime(best) : (def.noRecord ? 'TEST (SANS RECORD)' : 'PAS ENCORE DE TEMPS'), px + pw / 2, py + 198);
+    }
+    rects.buttons = []; let row = 0, col = 0;
+    items.forEach((it, i) => {
+      const half = !it.full, bw = half ? (pw - 60 - 12) / 2 : pw - 60, bx = px + 30 + (half ? col * (bw + 12) : 0), by = py + 226 + row * 58, bh = 46, sel = i === pauseSel;
+      rects.buttons.push({ x: bx * k, y: by * k, w: bw * k, h: bh * k });
+      ctx.fillStyle = sel ? '#f59e0b' : it.tog ? 'rgba(255,255,255,.07)' : 'rgba(255,255,255,.1)'; ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 10); ctx.fill();
+      if (it.tog && !sel) { ctx.strokeStyle = 'rgba(255,255,255,.22)'; ctx.lineWidth = 1.5; ctx.stroke(); }
+      ctx.font = `italic 800 ${half ? 17 : 24}px ${FONT}`; ctx.fillStyle = sel ? '#14202f' : it.off ? 'rgba(255,255,255,.4)' : '#fff'; ctx.fillText(it.label, bx + bw / 2, by + (half ? 29 : 32));
+      if (half && col === 0) col = 1; else { col = 0; row++; }
+    });
+    ctx.font = `italic 700 14px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.5)';
+    if (!touchUI) ctx.fillText('↑ ↓ CHOISIR   ENTRÉE : VALIDER   ÉCHAP : REPRENDRE', px + pw / 2, py + ph - 32);
+    ctx.fillText('ADVERSAIRES / NIVEAU : EFFET AU PROCHAIN DÉPART', px + pw / 2, py + ph - 12);
+    ctx.textAlign = 'left';
+  }
+
+  /* ---------- Mes circuits, éditeur, générateur, partage ---------- */
+  const CUSTOM_KEY = 'kart-custom-v1';
+  let customs = [];
+  function loadCustoms() {
+    try { const a = JSON.parse(localStorage.getItem(CUSTOM_KEY) || '[]'); customs = Array.isArray(a) ? a.filter(c => c && typeof c.id === 'string' && c.spec && validateCircuit(c.spec).ok).map(c => ({ id: c.id, name: String(c.name || 'Circuit').slice(0, 24), spec: c.spec })) : []; } catch (e) { customs = []; }
+  }
+  function saveCustoms() { try { localStorage.setItem(CUSTOM_KEY, JSON.stringify(customs)); } catch (e) {} }
+  loadCustoms();
+  const uid = () => 'u' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+  const clone = o => JSON.parse(JSON.stringify(o));
+  const customDef = c => ({ id: c.id, name: c.name, blurb: '', spec: c.spec, custom: true });
+  const DEFAULT_SPEC = () => ({ halfWidth: 70, runoff: 52, kartRadius: 14, vertices: [[-100, 0, 160], [1400, 0, 160], [1400, 700, 160], [-100, 700, 160]] });
+
+  // --- partage par code texte ---
+  function encodeCircuit(c) {
+    const o = { n: c.name, w: c.spec.halfWidth, r: c.spec.runoff, v: c.spec.vertices.map(v => v.map(x => Math.round(x))) };
+    if (Number.isInteger(c.spec.start)) o.s = c.spec.start;
+    if (c.spec.marks && c.spec.marks.length) o.m = c.spec.marks.map(m => [m[0], +(+m[1]).toFixed(4), Math.round(m[2])]);
+    return 'KART1:' + btoa(unescape(encodeURIComponent(JSON.stringify(o))));
+  }
+  function decodeCircuit(text) {
+    try {
+      const t = String(text).trim(); if (!t.startsWith('KART1:')) return { error: 'code non reconnu (il doit commencer par KART1:)' };
+      const o = JSON.parse(decodeURIComponent(escape(atob(t.slice(6).replace(/\s+/g, '')))));
+      if (!o || !Array.isArray(o.v) || o.v.length < 4 || o.v.length > 40) return { error: 'code invalide' };
+      const v = o.v.map(a => Array.isArray(a) && a.length >= 3 ? (a.length > 3 && a[3] !== null ? [+a[0], +a[1], +a[2], +a[3]] : [+a[0], +a[1], +a[2]]) : null);
+      if (v.some(a => !a || !a.every(x => Number.isFinite(x) && Math.abs(x) < 20000))) return { error: 'code invalide' };
+      const spec = { halfWidth: +o.w, runoff: +o.r, kartRadius: 14, vertices: v };
+      if (o.s !== undefined) spec.start = +o.s;
+      if (o.m !== undefined) { if (!Array.isArray(o.m) || o.m.length > 30 || o.m.some(m => !Array.isArray(m) || m.length < 3)) return { error: 'code invalide' }; spec.marks = o.m.map(m => [+m[0], +m[1], +m[2]]); }
+      const val = validateCircuit(spec); if (!val.ok) return { error: 'circuit refusé : ' + val.errors[0] };
+      return { circuit: { id: uid(), name: (typeof o.n === 'string' ? o.n : 'Importé').replace(/[^\p{L}\p{N} '\-_.#]/gu, '').slice(0, 24) || 'Importé', spec } };
+    } catch (e) { return { error: 'code illisible' }; }
+  }
+
+  // --- éléments DOM: nom du circuit, fenêtre de code ---
+  const nameInput = document.createElement('input');
+  nameInput.maxLength = 24; nameInput.style.cssText = 'position:fixed;display:none;z-index:5;width:210px;height:34px;box-sizing:border-box;border-radius:8px;border:2px solid #f59e0b;background:#0c1a2c;color:#fff;font:italic 700 19px "Barlow Condensed","Arial Narrow",Arial,sans-serif;padding:0 10px;outline:none';
+  nameInput.addEventListener('input', () => { if (ed) { ed.name = nameInput.value; ed.dirty = true; } });
+  nameInput.addEventListener('keydown', e => { e.stopPropagation(); if (e.code === 'Enter' || e.code === 'Escape') nameInput.blur(); });
+  document.body.appendChild(nameInput);
+  const ov = document.createElement('div');
+  ov.style.cssText = 'position:fixed;inset:0;z-index:10;display:none;align-items:center;justify-content:center;background:rgba(8,16,28,.7);font:italic 700 18px "Barlow Condensed","Arial Narrow",Arial,sans-serif;color:#fff';
+  ov.innerHTML = '<div style="width:min(620px,92vw);background:#0c1a2c;border-radius:16px;padding:22px;box-shadow:0 10px 40px rgba(0,0,0,.5)"><div id="ovT" style="font-size:30px;font-weight:800;margin-bottom:6px"></div><div id="ovD" style="color:rgba(255,255,255,.7);margin-bottom:10px"></div><textarea id="ovA" spellcheck="false" style="width:100%;height:130px;box-sizing:border-box;border-radius:8px;border:2px solid #33506f;background:#14253b;color:#fff;font:14px monospace;padding:8px;resize:none;outline:none"></textarea><div id="ovM" style="min-height:24px;margin:8px 0;color:#ffd23f"></div><div style="display:flex;gap:10px;justify-content:flex-end"><button id="ovOk" style="padding:8px 18px;border:0;border-radius:8px;background:#f59e0b;color:#14202f;font:inherit;font-weight:800;cursor:pointer"></button><button id="ovNo" style="padding:8px 18px;border:0;border-radius:8px;background:#33506f;color:#fff;font:inherit;font-weight:800;cursor:pointer">FERMER</button></div></div>';
+  document.body.appendChild(ov);
+  const $ = id => ov.querySelector('#' + id);
+  let overlayMode = null;
+  function openOverlay(kind, text) {
+    overlayMode = kind; ov.style.display = 'flex'; const ta = $('ovA'); ta.value = text || ''; ta.readOnly = kind === 'export'; $('ovM').textContent = '';
+    $('ovT').textContent = kind === 'export' ? 'CODE DU CIRCUIT' : 'IMPORTER UN CIRCUIT';
+    $('ovD').textContent = kind === 'export' ? 'Copie ce code et envoie-le : une autre personne pourra l\'importer.' : 'Colle ici un code KART1:… puis valide.';
+    $('ovOk').textContent = kind === 'export' ? 'COPIER' : 'IMPORTER'; ta.focus(); if (kind === 'export') ta.select();
+  }
+  function closeOverlay() { overlayMode = null; ov.style.display = 'none'; if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }
+  $('ovNo').onclick = closeOverlay;
+  ov.addEventListener('keydown', e => { e.stopPropagation(); if (e.code === 'Escape') closeOverlay(); });
+  $('ovOk').onclick = () => {
+    const ta = $('ovA');
+    if (overlayMode === 'export') {
+      ta.select(); let okc = false;
+      try { navigator.clipboard.writeText(ta.value).then(() => { $('ovM').textContent = 'Copié !'; }, () => { try { document.execCommand('copy'); } catch (e) {} $('ovM').textContent = 'Copié (ou sélectionné : Ctrl+C)'; }); okc = true; } catch (e) {}
+      if (!okc) { try { document.execCommand('copy'); } catch (e) {} $('ovM').textContent = 'Sélectionné : Ctrl+C pour copier'; }
+    } else {
+      const r = decodeCircuit(ta.value);
+      if (r.error) { $('ovM').style.color = '#ff7a6b'; $('ovM').textContent = r.error.toUpperCase(); return; }
+      $('ovM').style.color = '#ffd23f'; customs.push(r.circuit); saveCustoms(); cuSel = customs.length - 1; closeOverlay(); cuSay('IMPORTÉ : ' + r.circuit.name.toUpperCase(), '#8ee08a');
+    }
+  };
+
+  // --- boutons dessinés sur le canvas ---
+  let ui = [], mouse = { x: -1, y: -1 }, uiOff = 0, edScroll = 0, edContentH = 0;
+  function button(x, y, w, h, label, action, o) {
+    o = o || {}; const hov = !o.disabled && !touchUI && mouse.x >= x && mouse.x <= x + w && mouse.y >= y + uiOff && mouse.y <= y + uiOff + h;
+    ui.push({ x, y: y + uiOff, w, h, action, disabled: o.disabled });
+    ctx.fillStyle = o.disabled ? 'rgba(255,255,255,.05)' : o.primary ? (hov ? '#ffb02e' : '#f59e0b') : hov ? 'rgba(255,255,255,.22)' : 'rgba(255,255,255,.12)';
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, 8); ctx.fill();
+    ctx.textAlign = 'center'; ctx.font = `italic 800 ${o.size || 17}px ${FONT}`;
+    ctx.fillStyle = o.disabled ? 'rgba(255,255,255,.3)' : o.primary ? '#14202f' : '#fff'; ctx.fillText(label, x + w / 2, y + h / 2 + (o.size || 17) * 0.34); ctx.textAlign = 'left';
+  }
+  const uiHit = (x, y) => { for (const b of ui) if (!b.disabled && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { b.action(); return true; } return false; };
+  const bgFill = (W2, H2, s) => {
+    ctx.setTransform(s, 0, 0, s, 0, 0); ctx.fillStyle = '#3a5a80'; ctx.fillRect(0, 0, W2, H2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.035)'; ctx.lineWidth = 2; ctx.beginPath();
+    for (let x = 0; x < W2; x += 100) { ctx.moveTo(x, 0); ctx.lineTo(x, H2); } for (let y = 0; y < H2; y += 100) { ctx.moveTo(0, y); ctx.lineTo(W2, y); } ctx.stroke();
+  };
+  function thumb(P, x, y, w, h, col) {
+    let a = 1e9, b = -1e9, c2 = 1e9, d = -1e9; for (const p of P) { a = Math.min(a, p[0]); b = Math.max(b, p[0]); c2 = Math.min(c2, p[1]); d = Math.max(d, p[1]); }
+    const sc = Math.min(w / (b - a), h / (d - c2)), mx = x + w / 2 - (a + b) / 2 * sc, my = y + h / 2 - (c2 + d) / 2 * sc;
+    const tr = () => { ctx.beginPath(); P.forEach((p, k) => k ? ctx.lineTo(mx + p[0] * sc, my + p[1] * sc) : ctx.moveTo(mx + p[0] * sc, my + p[1] * sc)); ctx.closePath(); };
+    ctx.lineJoin = 'round'; tr(); ctx.strokeStyle = col || '#e8eef5'; ctx.lineWidth = 7; ctx.stroke(); tr(); ctx.strokeStyle = '#2b2f38'; ctx.lineWidth = 4; ctx.stroke();
+    ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.arc(mx + P[0][0] * sc, my + P[0][1] * sc, 4, 0, 7); ctx.fill();
+  }
+
+  /* ===== écran « Mes circuits » ===== */
+  let cuPrevSel = -1, cuSel = 0, cuMsg = null, cuArm = 0, cuScroll = 0;
+  const cuSay = (text, color) => { cuMsg = { text, color: color || '#ffd23f', until: performance.now() + 3200 }; };
+  function cuOpen() { mode = 'custom'; cuSel = Math.min(cuSel, Math.max(0, customs.length - 1)); }
+  function cuOnReturn() { cuOpen(); }
+  const cuCp = () => innerHeight < 520, cuRowH = () => (cuCp() ? 74 : 92), cuTop = () => (cuCp() ? 104 : 170), cuRows = () => Math.max(1, Math.floor((innerHeight - cuTop() - (cuCp() ? 30 : 80)) / cuRowH()));
+  const cuCur = () => customs[cuSel];
+  function cuPlay() { const c = cuCur(); if (c) loadDef(customDef(c), -1, 'custom'); }
+  function cuEdit(c) { c = c || cuCur(); if (c) edOpen(c.spec, c.name, c.id); }
+  function cuCode() { const c = cuCur(); if (c) openOverlay('export', encodeCircuit(c)); }
+  function cuDelete() {
+    const c = cuCur(); if (!c) return;
+    if (performance.now() < cuArm) { customs.splice(cuSel, 1); saveCustoms(); try { localStorage.removeItem(recKey(c.id)); localStorage.removeItem(ghostKey(c.id)); } catch (e) {} delete records[c.id]; cuSel = Math.max(0, Math.min(cuSel, customs.length - 1)); cuArm = 0; cuSay('CIRCUIT SUPPRIMÉ', '#9fb3c8'); }
+    else { cuArm = performance.now() + 3000; cuSay('APPUIE ENCORE SUR SUPPR POUR SUPPRIMER « ' + c.name.toUpperCase() + ' »', '#ff7a6b'); }
+  }
+  function cuRandom(d) {
+    const seed = Math.floor(Math.random() * 100000) + 1, g = generateCircuit(seed, d);
+    if (!g) return cuSay('GÉNÉRATION IMPOSSIBLE, RÉESSAIE', '#ff7a6b');
+    customs.push({ id: uid(), name: 'Aléatoire ' + ['facile', 'moyen', 'difficile'][d - 1] + ' #' + seed, spec: g.spec }); saveCustoms(); cuSel = customs.length - 1; cuSay(touchUI ? 'CIRCUIT CRÉÉ' : 'CIRCUIT CRÉÉ : ESPACE POUR JOUER, E POUR MODIFIER', '#8ee08a');
+  }
+  function customKey(e) {
+    const c = e.code;
+    if (c === 'ArrowUp' || c === 'KeyW' || c === 'KeyZ') cuSel = Math.max(0, cuSel - 1);
+    else if (c === 'ArrowDown' || c === 'KeyS') cuSel = Math.min(customs.length - 1, cuSel + 1);
+    else if (e.repeat) return;
+    else if (c === 'Escape') mode = 'menu';
+    else if (c === 'Enter' || c === 'Space') cuPlay();
+    else if (c === 'KeyE') cuEdit();
+    else if (c === 'KeyN') edOpen(DEFAULT_SPEC(), 'Mon circuit ' + (customs.length + 1), null);
+    else if (c === 'KeyC') cuCode();
+    else if (c === 'KeyI') openOverlay('import', '');
+    else if (c === 'Delete' || c === 'Backspace') cuDelete();
+    else if (c === 'Digit1' || c === 'Numpad1') cuRandom(1); else if (c === 'Digit2' || c === 'Numpad2') cuRandom(2); else if (c === 'Digit3' || c === 'Numpad3') cuRandom(3);
+  }
+  function drawCustom() {
+    const s = DPR, W2 = innerWidth, H2 = innerHeight, cp = cuCp(), RH = cuRowH(); bgFill(W2, H2, s); ui = [];
+    ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 ${cp ? 38 : 64}px ${FONT}`; ctx.fillText('MES CIRCUITS', W2 / 2, cp ? 40 : 78);
+    const bw = Math.min(W2 - 40, 960), bx = (W2 - bw) / 2; let x = bx;
+    const hk = t => (touchUI ? '' : t), top = [['← RETOUR', () => { mode = 'menu'; }], ['+ NOUVEAU' + hk(' (N)'), () => edOpen(DEFAULT_SPEC(), 'Mon circuit ' + (customs.length + 1), null), true], ['ALÉATOIRE FACILE' + hk(' (1)'), () => cuRandom(1)], ['MOYEN' + hk(' (2)'), () => cuRandom(2)], ['DIFFICILE' + hk(' (3)'), () => cuRandom(3)], ['IMPORTER' + hk(' (I)'), () => openOverlay('import', '')]];
+    const ws = cp ? [44, 112, 120, 76, 96, 88] : [110, 150, 200, 110, 120, 130], gap = (bw - ws.reduce((a, b) => a + b, 0)) / (ws.length - 1);
+    top.forEach((t, i) => { button(x, cp ? 56 : 100, ws[i], cp ? 36 : 40, cp && i === 0 ? '←' : cp && i === 2 ? 'ALÉAT. FACILE' : t[0], t[1], { primary: t[2], size: cp ? 13 : 16 }); x += ws[i] + gap; });
+    const rows = cuRows(); if (cuSel !== cuPrevSel) { if (cuSel < cuScroll) cuScroll = cuSel; if (cuSel >= cuScroll + rows) cuScroll = cuSel - rows + 1; cuPrevSel = cuSel; }
+    cuScroll = Math.max(0, Math.min(cuScroll, Math.max(0, customs.length - rows)));
+    rects.rows = [];
+    if (!customs.length) {
+      ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.font = `italic 700 24px ${FONT}`;
+      ctx.fillText('AUCUN CIRCUIT POUR L\'INSTANT', W2 / 2, cuTop() + 70); ctx.font = `italic 700 18px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)';
+      ctx.fillText(touchUI ? 'Crée-en un, génère-en un au hasard ou importe le code d\'un ami.' : 'Crée-en un (N), génère-en un au hasard (1, 2, 3) ou importe le code d\'un ami (I).', W2 / 2, cuTop() + 102);
+    }
+    customs.slice(cuScroll, cuScroll + rows).forEach((c, k) => {
+      const i = cuScroll + k, y = cuTop() + k * RH, sel = i === cuSel, def = customDef(c), val = validateCircuit(c.spec), best = records[c.id] === undefined ? (records[c.id] = readRecord(def, -1), records[c.id] && records[c.id].best) : (records[c.id] && records[c.id].best);
+      rects.rows.push({ x: bx, y, w: bw, h: RH - 8, i });
+      ctx.fillStyle = 'rgba(12,26,44,.86)'; ctx.beginPath(); ctx.roundRect(bx, y, bw, RH - 8, 12); ctx.fill();
+      if (sel) { ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 4; ctx.stroke(); }
+      thumb(levelPoly(c.spec), bx + 14, y + 8, cp ? 96 : 120, cp ? 50 : 64);
+      const tx = bx + (cp ? 126 : 156); ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 ${cp ? 24 : 28}px ${FONT}`; ctx.fillText(c.name.toUpperCase(), tx, y + (cp ? 26 : 30), bx + bw - (cp ? 170 : 12) - tx - 8);
+      ctx.font = `italic 700 ${cp ? 14 : 16}px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.65)';
+      ctx.fillText('LONGUEUR ' + (val.info.length ? Math.round(val.info.length / 10) / 100 + ' km' : '–') + '   ·   ' + c.spec.vertices.length + ' SOMMETS', tx, y + (cp ? 45 : 52));
+      ctx.fillStyle = best ? '#ffd23f' : 'rgba(255,255,255,.4)'; ctx.fillText(best ? 'RECORD ' + fmtTime(best) : 'AUCUN RECORD', tx, y + (cp ? 61 : 72));
+      const bwid = cp ? 74 : 88, bx2 = bx + bw - 12 - 4 * bwid - 3 * 8;
+      if (cp) [['JOUER', () => { cuSel = i; cuPlay(); }, true], ['MODIFIER', () => { cuSel = i; cuEdit(); }], ['CODE', () => { cuSel = i; cuCode(); }], ['SUPPR', () => { cuSel = i; cuDelete(); }]].forEach((b, j) => button(bx + bw - 12 - 2 * bwid - 6 + (j % 2) * (bwid + 6), y + 4 + Math.floor(j / 2) * 32, bwid, 29, b[0], b[1], { primary: b[2], size: 12 }));
+      else [['JOUER', () => { cuSel = i; cuPlay(); }, true], ['MODIFIER', () => { cuSel = i; cuEdit(); }], ['CODE', () => { cuSel = i; cuCode(); }], ['SUPPR', () => { cuSel = i; cuDelete(); }]].forEach((b, j) => button(bx2 + j * (bwid + 8), y + (cp ? 14 : 20), bwid, cp ? 36 : 38, b[0], b[1], { primary: b[2], size: cp ? 14 : 15 }));
+    });
+    ctx.textAlign = 'center';
+    if (cuMsg && performance.now() < cuMsg.until) { ctx.font = `italic 800 21px ${FONT}`; ctx.fillStyle = cuMsg.color; ctx.fillText(cuMsg.text, W2 / 2, cp ? H2 - 10 : H2 - 54); }
+    ctx.font = `italic 700 16px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)';
+    if (!touchUI && !cp) ctx.fillText('↑ ↓ CHOISIR   ESPACE : JOUER   E : MODIFIER   C : CODE   SUPPR : SUPPRIMER   ÉCHAP : RETOUR', W2 / 2, H2 - 24); ctx.textAlign = 'left';
+  }
+  const polyCache = new Map();
+  function levelPoly(spec) { const k = JSON.stringify(spec.vertices) + spec.halfWidth; let p = polyCache.get(k); if (!p) { p = buildCircuit(spec, 20).poly; if (polyCache.size > 60) polyCache.clear(); polyCache.set(k, p); } return p; }
+
+  /* ===== éditeur ===== */
+  let ed = null, drag = null;
+  let PANEL = 300, TOPBAR = 64, EDBAR = 0, edCompact = false, panelOpen = false; const PW = 300;
+  function edLayout() { edCompact = touchUI && (innerWidth < 1000 || innerHeight < 560); PANEL = edCompact ? 0 : PW; TOPBAR = edCompact ? 52 : 64; EDBAR = edCompact ? 68 : 0; }
+  const edShowPanel = () => !edCompact || panelOpen;
+  const inPanel = (x, y) => edShowPanel() && x > innerWidth - PW && y >= TOPBAR && y < innerHeight - EDBAR;
+  function edOpen(spec, name, id) {
+    ed = { id, name, spec: clone(spec), sel: -1, msel: -1, tool: 'vertex', view: null, hist: [], dirty: !id, val: null, circ: null, msg: null, arm: 0 };
+    edLayout(); panelOpen = false; edScroll = 0; edValidate(); edFit(); mode = 'edit'; nameInput.value = name;
+  }
+  function edOnReturn() { mode = 'edit'; }
+  function edValidate() { ed.val = validateCircuit(ed.spec); ed.circ = ed.val.ok ? buildCircuit(ed.spec, 10) : null; }
+  function edFit() {
+    const V = ed.spec.vertices; let a = 1e9, b = -1e9, c = 1e9, d = -1e9; for (const v of V) { a = Math.min(a, v[0]); b = Math.max(b, v[0]); c = Math.min(c, v[1]); d = Math.max(d, v[1]); }
+    const aw = Math.max(200, innerWidth - PANEL - 60), ah = Math.max(150, innerHeight - TOPBAR - EDBAR - 60), z = Math.min(aw / Math.max(1, b - a + 200), ah / Math.max(1, d - c + 200), 1);
+    ed.view = { cx: (a + b) / 2, cy: (c + d) / 2, z };
+  }
+  const edCenter = () => ({ x: (innerWidth - PANEL) / 2, y: TOPBAR + (innerHeight - TOPBAR - EDBAR) / 2 });
+  const w2s = (x, y) => { const c = edCenter(), v = ed.view; return [c.x + (x - v.cx) * v.z, c.y + (y - v.cy) * v.z]; };
+  const s2w = (x, y) => { const c = edCenter(), v = ed.view; return [(x - c.x) / v.z + v.cx, (y - c.y) / v.z + v.cy]; };
+  const edSnap = () => { ed.hist.push(JSON.stringify(ed.spec)); if (ed.hist.length > 80) ed.hist.shift(); };
+  function edChanged() { ed.dirty = true; edValidate(); }
+  function edUndo() { if (!ed.hist.length) return; ed.spec = JSON.parse(ed.hist.pop()); ed.sel = Math.min(ed.sel, ed.spec.vertices.length - 1); if (ed.msel >= (ed.spec.marks || []).length) ed.msel = -1; edChanged(); }
+  const edSay = (text, color) => { ed.msg = { text, color: color || '#ffd23f', until: performance.now() + 3000 }; };
+  // traduit les erreurs du validateur en cause claire + comment corriger, et repère les sommets en cause
+  function explain(val) {
+    const errors = val.errors || [], verts = new Set(), n = ed.spec.vertices.length;
+    errors.forEach(t => { const m = t.match(/(?:virage|sommet) (\d+)/); if (m) verts.add(+m[1] - 1); const g = t.match(/segment (\d+)→(\d+)/); if (g) { verts.add(+g[1] - 1); verts.add(+g[2] - 1); } });
+    const pts = []; (val.problems || []).forEach(p => p.pts.forEach(q => pts.push([q[0], q[1]])));
+    const t = errors[0] || '', num = (re, k) => { const m = t.match(re); return m ? +m[k || 1] : null; };
+    let cause = t, fix = '';
+    if (/pas assez de place/.test(t)) { const v = num(/virage (\d+)/); cause = `Pas assez de place pour le virage ${v} : il est coincé entre ses voisins, ou la piste y est trop large.`; fix = `Éloigne les sommets voisins du sommet ${v}, ou réduis la largeur à cet endroit.`; }
+    else if (/angle trop fermé/.test(t)) { const v = num(/virage (\d+)/); cause = `Le virage ${v} est un angle presque en demi-tour.`; fix = `Écarte les sommets voisins du sommet ${v} pour ouvrir l'angle.`; }
+    else if (/première ligne droite/.test(t)) { cause = 'La ligne droite de départ (en rouge) est trop courte : 540 px minimum.'; fix = 'Éloigne les sommets 1 et 2, ou choisis une droite plus longue avec « Départ ici ».'; }
+    else if (/trop proches/.test(t)) { cause = 'Ces deux parties du circuit (repérées en rouge) sont trop proches ou se touchent.'; fix = 'Éloigne-les l\'une de l\'autre, ou resserre la piste.'; }
+    else if (/change trop brusquement/.test(t)) { cause = 'La largeur change trop vite à cet endroit.'; fix = 'Espace les points de largeur ou réduis l\'écart entre eux.'; }
+    else if (/longueur de tour/.test(t)) { cause = 'Le tour est trop court ou trop long (3 à 12 km).'; fix = 'Rapproche ou éloigne les sommets.'; }
+    else if (/largeur hors limites|largeur de piste/.test(t)) { cause = 'Largeur hors limites.'; fix = 'Reste entre 88 et 240 px de large.'; }
+    else if (/au moins 4 sommets/.test(t)) { cause = 'Il faut au moins 4 sommets.'; fix = ''; }
+    return { cause, fix, verts: [...verts].filter(i => i < n), pts, until: performance.now() + 9000 };
+  }
+  // toute modification est tentée: si le circuit devient invalide, elle est refusée et on garde le dernier état valide
+  function edTry(mut) {
+    const snap = JSON.stringify(ed.spec); mut();
+    const val = validateCircuit(ed.spec);
+    if (!val.ok) { ed.why = explain(val); ed.spec = JSON.parse(snap); edSay('MODIFICATION REFUSÉE · VOIR LE PANNEAU', '#ff7a6b'); return false; }
+    ed.hist.push(snap); if (ed.hist.length > 80) ed.hist.shift(); edChanged(); return true;
+  }
+  // réglage numérique: on applique le pas demandé, sinon le plus grand pas plus petit qui garde le circuit valide
+  function edStep(apply, d) {
+    const first = []; let why = null;
+    for (const f of [1, 0.75, 0.5, 0.25]) {
+      const dd = Math.sign(d) * Math.max(1, Math.round(Math.abs(d) * f)); if (first.includes(dd)) continue; first.push(dd);
+      const snap = JSON.stringify(ed.spec); apply(dd);
+      const val = validateCircuit(ed.spec);
+      if (val.ok) { if (JSON.stringify(ed.spec) === snap) { ed.why = why || ed.why; return false; } ed.hist.push(snap); if (ed.hist.length > 80) ed.hist.shift(); edChanged(); if (f < 1) { ed.why = why; edSay('LIMITE ATTEINTE · VOIR LE PANNEAU', '#ffb02e'); } return true; }
+      if (!why) why = explain(val);
+      ed.spec = JSON.parse(snap);
+    }
+    ed.why = why; edSay('LIMITE ATTEINTE · VOIR LE PANNEAU', '#ff7a6b'); return false;
+  }
+  const vWidth = v => (Number.isFinite(v[3]) ? v[3] : ed.spec.halfWidth);
+  // les points de largeur sont accrochés à un segment (n°, position 0..1): on les suit quand les sommets changent
+  const chord = (V, i) => Math.hypot(V[(i + 1) % V.length][0] - V[i][0], V[(i + 1) % V.length][1] - V[i][1]) || 1;
+  function startOnDelete(sp, i) { if (sp.start === undefined) return; const n = sp.vertices.length, p = (i - 1 + n) % n, merged = p > i ? p - 1 : p; sp.start = (sp.start === p || sp.start === i) ? merged : (sp.start > i ? sp.start - 1 : sp.start); }
+  function startOnInsert(sp, bi) { if (sp.start === undefined) return; if (sp.start === bi) delete sp.start; else if (sp.start > bi) sp.start++; }
+  function marksOnDelete(sp, i) {
+    if (!sp.marks) return; const V = sp.vertices, n = V.length, p = (i - 1 + n) % n, l1 = chord(V, p), l2 = chord(V, i), merged = p > i ? p - 1 : p;
+    sp.marks = sp.marks.map(m => { const k = m[0]; if (k === p) return [merged, m[1] * l1 / (l1 + l2), m[2]]; if (k === i) return [merged, (l1 + m[1] * l2) / (l1 + l2), m[2]]; return [k > i ? k - 1 : k, m[1], m[2]]; });
+  }
+  function marksOnInsert(sp, bi, tp) {   // un sommet est ajouté sur le segment bi, à la fraction tp
+    if (!sp.marks) return; const f = Math.max(0.02, Math.min(0.98, tp));
+    sp.marks = sp.marks.map(m => { const k = m[0]; if (k === bi) return m[1] < f ? [bi, m[1] / f, m[2]] : [bi + 1, (m[1] - f) / (1 - f), m[2]]; return [k > bi ? k + 1 : k, m[1], m[2]]; });
+  }
+  const marksOnReverse = sp => { if (sp.marks) { const n = sp.vertices.length; sp.marks = sp.marks.map(m => [n - 1 - m[0], 1 - m[1], m[2]]); } };
+  const selectVertex = i => { ed.sel = i; ed.msel = -1; };
+  const selectMark = i => { ed.msel = i; ed.sel = -1; };
+  function edSetMW(d) { if (ed.msel < 0) return; const k = ed.msel; edStep(dd => { const m = ed.spec.marks[k]; m[2] = Math.max(44, Math.min(116, m[2] + dd)); }, d); }
+  function edDelMark() { if (ed.msel < 0) return; const k = ed.msel; if (edTry(() => { ed.spec.marks.splice(k, 1); if (!ed.spec.marks.length) delete ed.spec.marks; })) ed.msel = -1; }
+  function edAddMark(x, y) {   // pose un point de largeur sur la ligne droite la plus proche du clic
+    const [wx, wy] = s2w(x, y), L = ed.circ.lines; let bi = -1, bd = 1e18, bt = 0;
+    L.forEach((g, i) => { const dx = g.b[0] - g.a[0], dy = g.b[1] - g.a[1], t = Math.max(0, Math.min(1, ((wx - g.a[0]) * dx + (wy - g.a[1]) * dy) / (dx * dx + dy * dy || 1))), d = Math.hypot(g.a[0] + dx * t - wx, g.a[1] + dy * t - wy); if (d < bd) { bd = d; bi = i; bt = t; } });
+    if (bi < 0 || bd > 150) return edSay('CLIQUE SUR UNE LIGNE DROITE DE LA PISTE', '#ff7a6b');
+    if ((ed.spec.marks || []).length >= 30) return edSay('30 POINTS DE LARGEUR MAXIMUM', '#ff7a6b');
+    const g = L[bi], px = g.a[0] + (g.b[0] - g.a[0]) * bt, py = g.a[1] + (g.b[1] - g.a[1]) * bt, q = distToTrack(ed.circ.poly, px, py), w0 = Math.round(ed.circ.hwAt(q) / 2) * 2;
+    const k = (ed.spec.marks || []).length;
+    if (edTry(() => { (ed.spec.marks = ed.spec.marks || []).push([bi, +bt.toFixed(4), w0]); })) selectMark(k);
+  }
+  function edSetR(d) { if (ed.sel < 0) return; const k = ed.sel; edStep(dd => { const v = ed.spec.vertices[k]; v[2] = Math.max(40, Math.min(600, Math.round(v[2] + dd))); }, d); }
+  function edSetW(d) {   // largeur générale: décale la piste entière (sommets à largeur propre compris)
+    edStep(dd => { const sp = ed.spec, cl = x => Math.max(44, Math.min(116, x)); sp.halfWidth = cl(sp.halfWidth + dd); sp.vertices.forEach(v => { if (Number.isFinite(v[3])) v[3] = cl(v[3] + dd); }); (sp.marks || []).forEach(m => { m[2] = cl(m[2] + dd); }); }, d);
+  }
+  function edSetVW(d) {  // largeur locale du sommet sélectionné
+    if (ed.sel < 0) return;
+    const k = ed.sel; edStep(dd => { const v = ed.spec.vertices[k], w = Math.max(44, Math.min(116, vWidth(v) + dd)); if (w === ed.spec.halfWidth) v.length = 3; else v[3] = w; }, d);
+  }
+  function edResetVW() { if (ed.sel < 0 || !Number.isFinite(ed.spec.vertices[ed.sel][3])) return; edTry(() => { ed.spec.vertices[ed.sel].length = 3; }); }
+  function edDelVertex() { if (ed.sel < 0) return; if (ed.spec.vertices.length <= 4) return edSay('IL FAUT AU MOINS 4 SOMMETS', '#ff7a6b'); const i = ed.sel; if (edTry(() => { marksOnDelete(ed.spec, i); startOnDelete(ed.spec, i); ed.spec.vertices.splice(i, 1); })) ed.sel = -1; }
+  function edStartHere() { const i = ed.sel; if (i < 0) return edSay('SÉLECTIONNE UN SOMMET: LE DÉPART SERA SUR SON SEGMENT SUIVANT', '#ff7a6b'); edTry(() => { ed.spec.start = i; }); }
+  function edReverse() { if (edTry(() => { const V = ed.spec.vertices; ed.spec.vertices = [V[0]].concat(V.slice(1).reverse()); marksOnReverse(ed.spec); if (ed.spec.start !== undefined) ed.spec.start = V.length - 1 - ed.spec.start; })) { ed.sel = -1; ed.msel = -1; } }
+  function edRandom(d) {
+    const g = generateCircuit(Math.floor(Math.random() * 100000) + 1, d); if (!g) return edSay('GÉNÉRATION IMPOSSIBLE', '#ff7a6b');
+    edSnap(); ed.spec = g.spec; ed.sel = -1; ed.msel = -1; edChanged(); edFit(); edSay('CIRCUIT ALÉATOIRE · ANNULER : U', '#8ee08a');
+  }
+  function edSave() {
+    if (!ed.val.ok) return edSay('CIRCUIT INVALIDE : CORRIGE LES POINTS EN ROUGE', '#ff7a6b');
+    const name = (nameInput.value || 'Circuit').trim().slice(0, 24) || 'Circuit';
+    if (ed.id) { const c = customs.find(c => c.id === ed.id); if (c) { c.name = name; c.spec = clone(ed.spec); } else customs.push({ id: ed.id, name, spec: clone(ed.spec) }); }
+    else { ed.id = uid(); customs.push({ id: ed.id, name, spec: clone(ed.spec) }); }
+    if (records[ed.id]) { records[ed.id] = null; try { localStorage.removeItem(recKey(ed.id)); } catch (e) {} }
+    try { localStorage.removeItem(ghostKey(ed.id)); } catch (e) {}   // le tracé a changé: ancien record invalide
+    saveCustoms(); ed.name = name; ed.dirty = false; edSay('ENREGISTRÉ DANS MES CIRCUITS', '#8ee08a');
+  }
+  function edTest() {
+    if (!ed.val.ok) return edSay('CIRCUIT INVALIDE : CORRIGE LES POINTS EN ROUGE', '#ff7a6b');
+    nameInput.style.display = 'none'; loadDef({ id: 'tmp', name: (nameInput.value || 'Test').trim(), spec: clone(ed.spec), custom: true, noRecord: true }, -1, 'edit');
+  }
+  function edQuit() {
+    if (ed.dirty && performance.now() > ed.arm) { ed.arm = performance.now() + 3000; return edSay(touchUI ? 'NON ENREGISTRÉ · TOUCHE ← ENCORE POUR QUITTER' : 'MODIFICATIONS NON ENREGISTRÉES · ÉCHAP ENCORE POUR QUITTER', '#ff7a6b'); }
+    nameInput.style.display = 'none'; ed = null; cuOpen();
+  }
+  function editKey(e) {
+    const c = e.code, ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && c === 'KeyS') return edSave();
+    if (ctrl && String(e.key).toLowerCase() === 'z') return edUndo();
+    if (c === 'ArrowUp' || c === 'Equal' || c === 'NumpadAdd') edSetR(10); else if (c === 'ArrowDown' || c === 'Minus' || c === 'NumpadSubtract') edSetR(-10);
+    else if (e.repeat) return;
+    else if (c === 'Escape') edQuit();
+    else if (c === 'Delete' || c === 'Backspace') { if (ed.msel >= 0) edDelMark(); else edDelVertex(); }
+    else if (c === 'KeyL') ed.tool = ed.tool === 'width' ? 'vertex' : 'width';
+    else if (c === 'KeyT') edTest();
+    else if (c === 'KeyU') edUndo();
+    else if (c === 'KeyF') edFit();
+  }
+  function edPick(x, y) {
+    let bi = -1, bd = touchUI ? 30 : 16; ed.spec.vertices.forEach((v, i) => { const [sx, sy] = w2s(v[0], v[1]), d = Math.hypot(sx - x, sy - y); if (d < bd) { bd = d; bi = i; } }); return bi;
+  }
+  function edPickMark(x, y) {
+    let bi = -1, bd = touchUI ? 30 : 16; (ed.circ ? ed.circ.markPts : []).forEach((m, i) => { const [sx, sy] = w2s(m.x, m.y), d = Math.hypot(sx - x, sy - y); if (d < bd) { bd = d; bi = i; } }); return bi;
+  }
+  function edInsert(x, y) {   // ajoute un sommet sur le segment le plus proche (rayon réduit si besoin pour rester valide)
+    const V = ed.spec.vertices, n = V.length, [wx, wy] = s2w(x, y); let bi = 0, bd = 1e18, tp = 0.5;
+    for (let i = 0; i < n; i++) { const a = V[i], b = V[(i + 1) % n], dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((wx - a[0]) * dx + (wy - a[1]) * dy) / (dx * dx + dy * dy || 1))), d = Math.hypot(a[0] + dx * t - wx, a[1] + dy * t - wy); if (d < bd) { bd = d; bi = i; tp = t; } }
+    if (n >= 40) return edSay('40 SOMMETS MAXIMUM', '#ff7a6b');
+    const snap = JSON.stringify(ed.spec); let done = false, why = null;
+    for (const R of [140, 115, 95]) {
+      ed.spec = JSON.parse(snap); marksOnInsert(ed.spec, bi, tp); startOnInsert(ed.spec, bi); ed.spec.vertices.splice(bi + 1, 0, [Math.round(wx), Math.round(wy), R]);
+      const val = validateCircuit(ed.spec); if (val.ok) { done = true; break; } if (!why) why = val;
+    }
+    if (!done) { ed.spec = JSON.parse(snap); ed.why = explain(why); return edSay('SOMMET REFUSÉ · VOIR LE PANNEAU', '#ff7a6b'); }
+    ed.hist.push(snap); selectVertex(bi + 1); edChanged();
+  }
+  // glisser un sommet: il suit la souris tant que le circuit reste valide, sinon il s'arrête au plus près (dernier point valide)
+  function edDragMark(wx, wy) {
+    const k = drag.i, m = ed.spec.marks[k], g = ed.circ.lines[m[0]]; if (!g) return;
+    const dx = g.b[0] - g.a[0], dy = g.b[1] - g.a[1], tt = Math.max(0, Math.min(1, ((wx - g.a[0]) * dx + (wy - g.a[1]) * dy) / (dx * dx + dy * dy || 1)));
+    const ok = t => { m[1] = +t.toFixed(4); return validateCircuit(ed.spec); };
+    if (!drag.moved) { drag.moved = true; drag.ok = m[1]; ed.hist.push(JSON.stringify(ed.spec)); if (ed.hist.length > 80) ed.hist.shift(); }
+    const r = ok(tt);
+    if (r.ok) { drag.ok = tt; ed.blocked = false; }
+    else { let lo = drag.ok, hi = tt; for (let i = 0; i < 9; i++) { const mid = (lo + hi) / 2; if (ok(mid).ok) lo = mid; else hi = mid; } drag.ok = lo; ok(lo); ed.blocked = true; edSay('LIMITE ATTEINTE · VOIR LE PANNEAU', '#ff7a6b'); edChanged(); ed.why = explain(r); return; }
+    edChanged();
+  }
+  function edDragTo(wx, wy) {
+    if (drag.type === 'm') return edDragMark(wx, wy);
+    const v = ed.spec.vertices[drag.i], ok = (x, y) => { v[0] = x; v[1] = y; return validateCircuit(ed.spec); };
+    if (!drag.moved) { drag.snap = JSON.stringify(ed.spec); drag.ok = [v[0], v[1]]; drag.moved = true; ed.hist.push(drag.snap); if (ed.hist.length > 80) ed.hist.shift(); }
+    const tx = Math.round(wx), ty = Math.round(wy), r = ok(tx, ty);
+    if (r.ok) { drag.ok = [tx, ty]; ed.blocked = false; }
+    else {
+      const [ax, ay] = drag.ok; let lo = 0, hi = 1;
+      for (let k = 0; k < 9; k++) { const m = (lo + hi) / 2; if (ok(Math.round(ax + (tx - ax) * m), Math.round(ay + (ty - ay) * m)).ok) lo = m; else hi = m; }
+      drag.ok = [Math.round(ax + (tx - ax) * lo), Math.round(ay + (ty - ay) * lo)]; ok(drag.ok[0], drag.ok[1]);
+      ed.blocked = true; edSay('LIMITE ATTEINTE · VOIR LE PANNEAU', '#ff7a6b'); ed.spec = ed.spec; edChanged(); ed.why = explain(r); return;
+    }
+    edChanged();
+  }
+  function drawEditor() {
+    edLayout(); const showPanel = edShowPanel();
+    const s = DPR, W2 = innerWidth, H2 = innerHeight; ui = [];
+    ctx.setTransform(s, 0, 0, s, 0, 0); ctx.fillStyle = '#34527a'; ctx.fillRect(0, 0, W2, H2);
+    // quadrillage en coordonnées du monde
+    const v = ed.view, gs = v.z > 0.35 ? 100 : v.z > 0.15 ? 200 : 500; ctx.strokeStyle = 'rgba(255,255,255,.055)'; ctx.lineWidth = 1; ctx.beginPath();
+    { const [x0, y0] = s2w(0, TOPBAR), [x1, y1] = s2w(W2 - PANEL, H2);
+      for (let x = Math.floor(x0 / gs) * gs; x <= x1; x += gs) { const [sx] = w2s(x, 0); ctx.moveTo(sx, TOPBAR); ctx.lineTo(sx, H2); }
+      for (let y = Math.floor(y0 / gs) * gs; y <= y1; y += gs) { const [, sy] = w2s(0, y); ctx.moveTo(0, sy); ctx.lineTo(W2 - PANEL, sy); } ctx.stroke(); }
+    ctx.save(); ctx.beginPath(); ctx.rect(0, TOPBAR, W2 - PANEL, H2 - TOPBAR); ctx.clip();
+    const V = ed.spec.vertices, ok = ed.val.ok, z = v.z;
+    if (ok) {
+      const P = ed.circ.poly, path = () => { ctx.beginPath(); P.forEach((p, k) => { const [sx, sy] = w2s(p[0], p[1]); k ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); }); ctx.closePath(); };
+      const HW = ed.circ.hw, NP = P.length, RO2 = ed.spec.runoff, layer = (col, extra, px) => { ctx.strokeStyle = col; ctx.lineCap = 'round';
+        for (let i = 0; i < NP; i++) { const a = w2s(P[i][0], P[i][1]), b = w2s(P[(i + 1) % NP][0], P[(i + 1) % NP][1]); ctx.lineWidth = (HW[i] + HW[(i + 1) % NP]) * z + extra * z + px; ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); } };
+      layer('#3f5e88', 2 * RO2, 0); layer('#e8eef5', 0, 5); layer('#2b2f38', 0, 0);
+      // ligne d'arrivée + sens
+      const G = ed.circ.grid, [lx, ly] = w2s(ed.circ.poly[0][0], ed.circ.poly[0][1]), ang = Math.atan2(ed.circ.poly[1][1] - ed.circ.poly[0][1], ed.circ.poly[1][0] - ed.circ.poly[0][0]);
+      ctx.save(); ctx.translate(lx, ly); ctx.rotate(ang); ctx.fillStyle = '#fff'; ctx.fillRect(-3, -ed.circ.hw[0] * z, 6, 2 * ed.circ.hw[0] * z); ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.moveTo(34, 0); ctx.lineTo(14, -12); ctx.lineTo(14, 12); ctx.fill(); ctx.restore();
+    }
+    if (ok) ed.circ.markPts.forEach((m, k) => {   // points de largeur: trait en travers de la piste + losange
+      const [sx, sy] = w2s(m.x, m.y), nx = -Math.sin(m.ang), ny = Math.cos(m.ang), sel = k === ed.msel, hwp = m.w * z;
+      ctx.strokeStyle = sel ? '#f59e0b' : 'rgba(255,210,63,.85)'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(sx - nx * hwp, sy - ny * hwp); ctx.lineTo(sx + nx * hwp, sy + ny * hwp); ctx.stroke(); ctx.setLineDash([]);
+      ctx.save(); ctx.translate(sx, sy); ctx.rotate(Math.PI / 4); ctx.fillStyle = sel ? '#f59e0b' : '#ffd23f'; ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = 2; ctx.fillRect(-7, -7, 14, 14); ctx.strokeRect(-7, -7, 14, 14); ctx.restore();
+    });
+    // polygone des sommets (guide)
+    ctx.beginPath(); V.forEach((q, k) => { const [sx, sy] = w2s(q[0], q[1]); k ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); }); ctx.closePath();
+    ctx.setLineDash(ok ? [6, 8] : [10, 6]); ctx.strokeStyle = ok ? 'rgba(255,255,255,.28)' : '#ff7a6b'; ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]);
+    const bad = new Set(); if (ed.why && performance.now() < ed.why.until) ed.why.verts.forEach(i => bad.add(i)); if (!ok) ed.val.errors.forEach(t => { const m = t.match(/(?:virage|sommet) (\d+)/); if (m) bad.add(+m[1] - 1); const g = t.match(/segment (\d+)→(\d+)/); if (g) { bad.add(+g[1] - 1); bad.add(+g[2] - 1); } });
+    V.forEach((q, i) => {
+      const [sx, sy] = w2s(q[0], q[1]), sel = i === ed.sel;
+      ctx.beginPath(); ctx.arc(sx, sy, sel ? 11 : 9, 0, 7); ctx.fillStyle = sel ? (ed.blocked && drag && drag.i === i ? '#ff7a6b' : '#f59e0b') : bad.has(i) ? '#ff7a6b' : '#fff'; ctx.fill(); ctx.strokeStyle = i === 0 ? '#ffd23f' : 'rgba(0,0,0,.45)'; ctx.lineWidth = i === 0 ? 4 : 2; ctx.stroke();
+      ctx.fillStyle = '#14202f'; ctx.font = `italic 800 12px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText(String(i + 1), sx, sy + 4);
+    });
+    // problème repéré: ronds rouges pulsants (+ trait entre les deux points quand deux parties se touchent)
+    if (ed.why && performance.now() < ed.why.until && ed.why.pts.length) {
+      const pts = ed.why.pts.slice(0, 6).map(q => w2s(q[0], q[1])), ph = 0.5 + 0.5 * Math.sin(performance.now() / 160);
+      if (pts.length === 2) { ctx.strokeStyle = '#ff5a4a'; ctx.lineWidth = 3; ctx.setLineDash([8, 6]); ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); ctx.lineTo(pts[1][0], pts[1][1]); ctx.stroke(); ctx.setLineDash([]); }
+      pts.forEach(q => { ctx.strokeStyle = '#ff5a4a'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(q[0], q[1], 16 + 6 * ph, 0, 7); ctx.stroke(); ctx.fillStyle = 'rgba(255,90,74,.25)'; ctx.fill(); });
+    }
+    ctx.restore();
+    // barre du haut
+    ctx.fillStyle = 'rgba(12,26,44,.92)'; ctx.fillRect(0, 0, W2, TOPBAR);
+    if (edCompact) {
+      button(8, 8, 44, 36, '←', edQuit, { size: 22 });
+      nameInput.style.display = 'block'; nameInput.style.left = '60px'; nameInput.style.top = '9px'; nameInput.style.width = '124px';
+      button(192, 8, 118, 36, ed.dirty ? 'ENREGISTRER •' : 'ENREGISTRÉ', edSave, { primary: ed.dirty, size: 13 });
+      button(318, 8, 78, 36, 'TESTER', edTest, { size: 14, disabled: !ok });
+      button(W2 - 52, 8, 44, 36, '☰', () => { panelOpen = !panelOpen; edScroll = 0; }, { primary: panelOpen, size: 22 });
+      ctx.textAlign = 'right'; ctx.font = `italic 800 15px ${FONT}`; ctx.fillStyle = ok ? '#6ee7a0' : '#ff7a6b'; ctx.fillText(ok ? '✔ VALIDE' : '✖ INVALIDE', W2 - 62, 31); ctx.textAlign = 'left';
+    } else {
+    button(14, 14, 100, 36, '← RETOUR', edQuit, { size: 16 });
+    ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.font = `italic 700 14px ${FONT}`; ctx.fillText('NOM', 130, 37);
+    nameInput.style.display = 'block'; nameInput.style.left = '166px'; nameInput.style.top = '15px'; nameInput.style.width = '210px';
+    button(392, 14, 140, 36, ed.dirty ? 'ENREGISTRER •' : 'ENREGISTRÉ', edSave, { primary: ed.dirty, size: 16 });
+    button(542, 14, 110, 36, 'TESTER (T)', edTest, { size: 16, disabled: !ok });
+    if (ed.msg && performance.now() < ed.msg.until) { ctx.textAlign = 'left'; ctx.font = `italic 800 17px ${FONT}`; ctx.fillStyle = ed.msg.color; ctx.fillText(ed.msg.text, 672, 38); }
+    }
+    // panneau de droite
+    const px = showPanel ? W2 - PW : W2 + 20; ctx.fillStyle = 'rgba(12,26,44,.96)'; ctx.fillRect(px, TOPBAR, PW, H2 - TOPBAR - EDBAR);
+    edScroll = Math.max(0, Math.min(edScroll, edContentH - H2 + EDBAR + 12));
+    ctx.save(); ctx.beginPath(); ctx.rect(px, TOPBAR, PW, H2 - TOPBAR - EDBAR); ctx.clip(); ctx.translate(0, -edScroll); uiOff = -edScroll;
+    let y = TOPBAR + 34; ctx.textAlign = 'left';
+    ctx.font = `italic 800 22px ${FONT}`; ctx.fillStyle = ok ? '#6ee7a0' : '#ff7a6b'; ctx.fillText(ok ? '✔ CIRCUIT VALIDE' : '✖ CIRCUIT INVALIDE', px + 18, y); y += 22;
+    ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.78)';
+    if (ok) { ctx.fillText(`${(ed.val.info.length / 1000).toFixed(2)} km  ·  ${ed.val.info.corners} virages  ·  droite ${Math.round(ed.val.info.firstStraight)} px`, px + 18, y); y += 18; }
+    else ed.val.errors.slice(0, 3).forEach(t => { wrapText(t, PW - 36).forEach(l => { ctx.fillText(l, px + 18, y); y += 17; }); y += 3; });
+    y += 8;
+    // outil: ce que fait un clic sur le fond
+    button(px + 18, y, 128, 32, 'SOMMETS', () => { ed.tool = 'vertex'; }, { primary: ed.tool === 'vertex', size: 15 });
+    button(px + 154, y, 128, 32, 'LARGEUR' + (touchUI ? '' : ' (L)'), () => { ed.tool = 'width'; }, { primary: ed.tool === 'width', size: 15 }); y += 46;
+    ctx.fillStyle = 'rgba(255,255,255,.62)'; ctx.font = `italic 700 14px ${FONT}`;
+    ctx.fillText(ed.tool === 'width' ? 'Clic sur une droite : point de largeur' : 'Clic sur la piste : nouveau sommet', px + 18, y); y += 16;
+    const sv = ed.sel >= 0, sm = ed.msel >= 0, sx = sv || sm;
+    ctx.fillStyle = 'rgba(255,255,255,.5)'; ctx.font = `italic 800 14px ${FONT}`; ctx.fillText(sv ? 'SOMMET ' + (ed.sel + 1) : sm ? 'POINT DE LARGEUR ' + (ed.msel + 1) : 'SÉLECTION', px + 18, y + 6); y += 10;
+    ctx.font = `italic 700 17px ${FONT}`; ctx.fillStyle = sv ? '#fff' : 'rgba(255,255,255,.35)'; ctx.fillText('Rayon  ' + (sv ? Math.round(ed.spec.vertices[ed.sel][2]) : '–'), px + 18, y + 25);
+    let limR = false;
+    if (sv && ed.circ) { const kc = ed.circ.corners.find(k => k.vertex === ed.sel); if (kc && Math.abs(kc.R - ed.spec.vertices[ed.sel][2]) > 1.5) { limR = true; ctx.font = `italic 700 13px ${FONT}`; ctx.fillStyle = '#ffd23f'; ctx.fillText('réel ' + Math.round(kc.R) + (kc.R < kc.want - 1 ? ' (limité par les voisins)' : ' (minimum utile)'), px + 18, y + 40); } }
+    button(px + 150, y + 4, 44, 30, '−', () => edSetR(-10), { disabled: !sv, size: 22 }); button(px + 202, y + 4, 44, 30, '+', () => edSetR(10), { disabled: !sv, size: 22 }); y += 40 + (limR ? 14 : 0);
+    const own = sv && Number.isFinite(ed.spec.vertices[ed.sel][3]), curW = sv ? vWidth(ed.spec.vertices[ed.sel]) : sm ? ed.spec.marks[ed.msel][2] : null;
+    ctx.font = `italic 700 17px ${FONT}`; ctx.fillStyle = sx ? '#fff' : 'rgba(255,255,255,.35)'; ctx.fillText('Largeur ici  ' + (sx ? Math.round(curW * 2) : '–'), px + 18, y + 25);
+    button(px + 150, y + 4, 44, 30, '−', () => (sv ? edSetVW(-4) : edSetMW(-4)), { disabled: !sx, size: 22 }); button(px + 202, y + 4, 44, 30, '+', () => (sv ? edSetVW(4) : edSetMW(4)), { disabled: !sx, size: 22 });
+    button(px + 252, y + 4, 36, 30, '↺', edResetVW, { disabled: !own, size: 18 }); y += 40;
+    button(px + 18, y, 126, 32, 'DÉPART ICI', edStartHere, { disabled: !sv, size: 15 }); button(px + 154, y, 128, 32, 'SUPPRIMER', () => (sm ? edDelMark() : edDelVertex()), { disabled: !sx, size: 15 }); y += 44;
+    ctx.fillStyle = 'rgba(255,255,255,.5)'; ctx.font = `italic 800 14px ${FONT}`; ctx.fillText('PISTE', px + 18, y + 4); y += 8;
+    ctx.font = `italic 700 17px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText('Largeur générale  ' + ed.spec.halfWidth * 2, px + 18, y + 25);
+    button(px + 220, y + 4, 28, 30, '−', () => edSetW(-4), { size: 20 }); button(px + 254, y + 4, 28, 30, '+', () => edSetW(4), { size: 20 }); y += 40;
+    button(px + 18, y, 126, 32, 'SENS INVERSÉ', edReverse, { size: 15 }); button(px + 154, y, 128, 32, 'ANNULER' + (touchUI ? '' : ' (U)'), edUndo, { size: 15, disabled: !ed.hist.length }); y += 44;
+    ctx.fillStyle = 'rgba(255,255,255,.5)'; ctx.font = `italic 800 14px ${FONT}`; ctx.fillText('ALÉATOIRE', px + 18, y + 4); y += 8;
+    [['FACILE', 1], ['MOYEN', 2], ['DIFFICILE', 3]].forEach((bb, j) => button(px + 18 + j * 88, y, 82, 32, bb[0], () => edRandom(bb[1]), { size: 14 })); y += 46;
+    ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.font = `italic 700 14px ${FONT}`;
+    const showWhy = ed.why && performance.now() < ed.why.until;
+    if (!showWhy) ['Glisser un sommet ou un point : le déplacer', (touchUI ? 'Glisser le fond : bouger la vue' : 'Glisser le fond : bouger la vue · F : recentrer'), (touchUI ? 'Pincer : zoom · − + : rayon' : 'Molette : zoom · ↑ ↓ : rayon · Suppr : retirer'), 'Largeur ici : la piste s\'adapte en douceur'].forEach(t => { if (y < H2 - 8) { ctx.fillText(t, px + 18, y); y += 18; } });
+    edContentH = y + 8; ctx.restore(); uiOff = 0;
+    if (!edCompact && W2 < 1000) { ctx.textAlign = 'right'; ctx.font = `italic 800 16px ${FONT}`; ctx.fillStyle = ok ? '#6ee7a0' : '#ff7a6b'; ctx.fillText(ok ? '✔ VALIDE' : '✖ INVALIDE', W2 - 14, TOPBAR / 2 + 6); ctx.textAlign = 'left'; }
+    if (showPanel && edContentH > H2 - EDBAR - 4) { const th = H2 - TOPBAR - 12, kh = Math.max(24, th * (H2 - TOPBAR) / edContentH); ctx.fillStyle = 'rgba(255,255,255,.28)'; ctx.beginPath(); ctx.roundRect(W2 - 7, TOPBAR + 6 + (th - kh) * (edScroll / Math.max(1, edContentH - H2 + 12)), 4, kh, 2); ctx.fill(); }
+    if (showWhy) {
+      const ww = edCompact ? Math.min(W2 - 24, 470) : PW - 24, tw = ww - 28, bx = edCompact ? 12 : px + 12, c1 = wrapText(ed.why.cause, tw), c2 = wrapText(ed.why.fix, tw);
+      const hh = 26 + 18 * (c1.length + c2.length) + 10, by = edCompact ? H2 - EDBAR - hh - 8 : Math.min(y - edScroll, H2 - hh - 8);
+      if (edCompact) { ctx.fillStyle = 'rgba(12,26,44,.94)'; ctx.beginPath(); ctx.roundRect(bx, by, ww, hh, 10); ctx.fill(); }
+      ctx.fillStyle = 'rgba(255,122,107,.16)'; ctx.beginPath(); ctx.roundRect(bx, by, ww, hh, 10); ctx.fill(); ctx.strokeStyle = '#ff7a6b'; ctx.lineWidth = 2; ctx.stroke();
+      let yy = by + 22; ctx.font = `italic 800 15px ${FONT}`; ctx.fillStyle = '#ff9a8d'; ctx.fillText('⚠ MODIFICATION LIMITÉE', bx + 12, yy); yy += 20;
+      ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = '#fff'; c1.forEach(l => { ctx.fillText(l, bx + 12, yy); yy += 18; });
+      ctx.fillStyle = '#ffd23f'; c2.forEach(l => { ctx.fillText(l, bx + 12, yy); yy += 18; });
+    }
+    if (edCompact) {   // barre d'outils du bas: gros boutons pour le pouce
+      const by = H2 - EDBAR, bh = 42, bt = by + 20; ctx.fillStyle = '#0d1a2c'; ctx.fillRect(0, by, W2, EDBAR);
+      ctx.strokeStyle = 'rgba(255,255,255,.18)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, by + .5); ctx.lineTo(W2, by + .5); ctx.stroke();
+      const sv = ed.sel >= 0, sm = ed.msel >= 0, sx = sv || sm, V0 = ed.spec.vertices;
+      const gap = 10, wTool = 104, wPair = 98, wAct = 78, total = wTool + wPair * 2 + wAct * 3 + gap * 5; let x = Math.max(8, (W2 - total) / 2);
+      const cap = (t, cx0, dis) => { ctx.textAlign = 'center'; ctx.font = `italic 800 11px ${FONT}`; ctx.fillStyle = dis ? 'rgba(255,255,255,.3)' : 'rgba(255,255,255,.62)'; ctx.fillText(t, cx0, by + 14); ctx.textAlign = 'left'; };
+      cap('TOUCHER LA PISTE', x + wTool / 2); button(x, bt, wTool, bh, ed.tool === 'width' ? '+ LARGEUR' : '+ SOMMET', () => { ed.tool = ed.tool === 'width' ? 'vertex' : 'width'; }, { primary: true, size: 14 }); x += wTool + gap;
+      cap(sv ? 'RAYON ' + Math.round(V0[ed.sel][2]) : 'RAYON', x + wPair / 2, !sv); button(x, bt, 47, bh, '−', () => edSetR(-10), { disabled: !sv, size: 24 }); button(x + 51, bt, 47, bh, '+', () => edSetR(10), { disabled: !sv, size: 24 }); x += wPair + gap;
+      const curW = sv ? vWidth(V0[ed.sel]) : sm ? ed.spec.marks[ed.msel][2] : null;
+      cap(sx ? 'LARGEUR ' + Math.round(curW * 2) : 'LARGEUR', x + wPair / 2, !sx); button(x, bt, 47, bh, '−', () => (sv ? edSetVW(-4) : edSetMW(-4)), { disabled: !sx, size: 24 }); button(x + 51, bt, 47, bh, '+', () => (sv ? edSetVW(4) : edSetMW(4)), { disabled: !sx, size: 24 }); x += wPair + gap;
+      button(x, bt, wAct, bh, 'DÉPART', edStartHere, { disabled: !sv, size: 13 }); x += wAct + gap;
+      button(x, bt, wAct, bh, 'SUPPR.', () => (sm ? edDelMark() : edDelVertex()), { disabled: !sx, size: 13 }); x += wAct + gap;
+      button(x, bt, wAct, bh, '↶ ANNULER', edUndo, { disabled: !ed.hist.length, size: 12 });
+      if (ed.msg && performance.now() < ed.msg.until && !showWhy) { ctx.font = `italic 800 15px ${FONT}`; const tw2 = ctx.measureText(ed.msg.text).width + 28; ctx.fillStyle = 'rgba(12,26,44,.94)'; ctx.beginPath(); ctx.roundRect(W2 / 2 - tw2 / 2, by - 40, tw2, 32, 16); ctx.fill(); ctx.textAlign = 'center'; ctx.fillStyle = ed.msg.color; ctx.fillText(ed.msg.text, W2 / 2, by - 19); ctx.textAlign = 'left'; }
+    }
+  }
+
+  /* ---------- Transport réseau : PeerJS (WebRTC), en étoile ---------- */
+  // Interface utilisée par le salon et la course : available(), join(code, create, pid), send(state), onPeers(fn), onClose(fn), leave().
+  // L'hôte (id « kart-CODE ») relaie chaque message reçu, dans l'ordre, sur des canaux fiables : le signal de départ
+  // n'est publié qu'une fois, il ne doit être ni perdu ni remplacé par l'état suivant.
+  function peerTransport() {
+    const PREFIX = 'kart-', MAX = 6, JOIN_MS = 12000, SILENCE_MS = 10000;
+    let S = null, peersFn = () => {}, closeFn = () => {};
+    const fail = code => Object.assign(new Error(code), { code });
+    const put = (c, m) => { try { if (c && c.open) c.send(m); } catch (e) {} };
+    const valid = st => !!st && typeof st === 'object' && typeof st.pid === 'string';
+    const emit = s => { if (S === s) peersFn([...s.states.values()]); };
+    const toGuests = (s, m, except) => { for (const c of s.guests.keys()) if (c !== except) put(c, m); };
+    function stop(s, farewell) {
+      if (!s || s.dead) return;
+      s.dead = true; clearTimeout(s.timer); clearInterval(s.watch); if (S === s) S = null;
+      if (farewell) { if (s.host) toGuests(s, { t: 'end' }); else put(s.up, { t: 'bye' }); }
+      const kill = () => { try { s.peer.destroy(); } catch (e) {} };
+      if (farewell) setTimeout(kill, 250); else kill();       // laisse partir le message d'adieu
+      if (s.reject) { s.reject(fail('cancelled')); s.reject = null; }
+    }
+    function abort(s, code) { const rej = s.reject; s.reject = null; stop(s, false); if (rej) rej(fail(code)); }
+    function lost(s, code) { if (s.dead) return; if (s.reject) return abort(s, code); stop(s, false); closeFn(code); }
+    function ready(s) { clearTimeout(s.timer); const res = s.resolve; s.reject = null; res(); setTimeout(() => emit(s), 0); }
+    function drop(s, c) {   // côté hôte : un invité s'en va
+      const g = s.guests.get(c); if (!g) return;
+      s.guests.delete(c); s.states.delete(g.pid); toGuests(s, { t: 'bye', pid: g.pid }); emit(s);
+      try { c.close(); } catch (e) {}
+    }
+    function accept(s, c) {   // côté hôte : nouvelle connexion entrante
+      c.on('data', m => {
+        if (s.dead || !m || typeof m !== 'object') return;
+        const g = s.guests.get(c);
+        if (!g) {
+          if (m.t !== 'hello' || typeof m.pid !== 'string') return;
+          if (s.guests.size >= MAX - 1) { put(c, { t: 'full' }); setTimeout(() => { try { c.close(); } catch (e) {} }, 1000); return; }
+          s.guests.set(c, { pid: m.pid, seen: performance.now() });
+          put(c, { t: 'welcome', peers: [...s.states.values(), ...(s.mine ? [s.mine] : [])] });
+          return;
+        }
+        g.seen = performance.now();
+        if (m.t === 'bye') drop(s, c);
+        else if (m.t === 's' && valid(m.s) && m.s.pid === g.pid) { s.states.set(g.pid, m.s); toGuests(s, m, c); emit(s); }
+      });
+      c.on('close', () => { if (!s.dead) drop(s, c); });
+      c.on('error', () => { if (!s.dead) drop(s, c); });
+    }
+    function connectUp(s, code, pid) {   // côté invité
+      const c = s.up = s.peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
+      c.on('open', () => put(c, { t: 'hello', pid }));
+      c.on('data', m => {
+        if (s.dead || !m || typeof m !== 'object') return;
+        s.seen = performance.now();
+        if (m.t === 'welcome') { for (const st of Array.isArray(m.peers) ? m.peers : []) if (valid(st)) s.states.set(st.pid, st); if (s.reject) ready(s); }
+        else if (m.t === 'full') abort(s, 'full');
+        else if (m.t === 'end') lost(s, 'host-left');
+        else if (m.t === 's' && valid(m.s)) { s.states.set(m.s.pid, m.s); if (!s.reject) emit(s); }
+        else if (m.t === 'bye') { s.states.delete(m.pid); if (!s.reject) emit(s); }
+      });
+      c.on('close', () => lost(s, 'host-lost'));
+      c.on('error', () => lost(s, 'host-lost'));
+    }
+    function watch(s) {   // coupe les connexions muettes (onglet fermé brutalement, réseau perdu)
+      let last = performance.now();
+      s.watch = setInterval(() => {
+        const now = performance.now(), slept = now - last > 3000; last = now;
+        if (slept) { s.seen = now; for (const g of s.guests.values()) g.seen = now; return; }   // c'est nous qui dormions
+        if (s.reject) return;
+        if (!s.host) { if (now - s.seen > SILENCE_MS) lost(s, 'host-lost'); return; }
+        for (const [c, g] of [...s.guests]) if (now - g.seen > SILENCE_MS) drop(s, c);
+      }, 1000);
+    }
+    function join(code, create, pid) {
+      stop(S, true);
+      return new Promise((resolve, reject) => {
+        let peer;
+        try { peer = create ? new Peer(PREFIX + code) : new Peer(); } catch (e) { reject(fail('unsupported')); return; }
+        const s = S = { peer, host: create, up: null, guests: new Map(), states: new Map(), mine: null, seen: performance.now(), resolve, reject, dead: false };
+        s.timer = setTimeout(() => abort(s, 'timeout'), JOIN_MS);
+        peer.on('open', () => { if (s.dead) return; if (s.host) { if (s.reject) ready(s); } else if (!s.up) connectUp(s, code, pid); });
+        peer.on('connection', c => { if (s.host && !s.dead) accept(s, c); else c.close(); });
+        peer.on('error', e => { if (s.dead || !s.reject) return; abort(s, (e && e.type) || 'network'); });   // une fois dans la salle, les canaux directs suffisent
+        peer.on('disconnected', () => { setTimeout(() => { if (!s.dead && !s.reject && peer.disconnected && !peer.destroyed) { try { peer.reconnect(); } catch (e) {} } }, 2000); });
+        watch(s);
+      });
+    }
+    function send(state) {
+      const s = S; if (!s || s.reject) return;
+      s.mine = state;
+      if (s.host) toGuests(s, { t: 's', s: state }); else put(s.up, { t: 's', s: state });
+    }
+    return { available: () => typeof window.Peer === 'function' && !!window.RTCPeerConnection, join, send, onPeers: f => { peersFn = f; }, onClose: f => { closeFn = f; }, leave: () => stop(S, true) };
+  }
+
+  /* ---------- Multijoueur en ligne ---------- */
+  const net = peerTransport();
+  const NET_ERRORS = {
+    'peer-unavailable': 'AUCUNE SALLE AVEC CE CODE', timeout: 'CONNEXION TROP LONGUE : RÉESSAIE', full: 'SALLE COMPLÈTE (6 PILOTES)',
+    network: 'SERVEUR DE CONNEXION INJOIGNABLE', 'server-error': 'SERVEUR DE CONNEXION INJOIGNABLE', 'socket-error': 'SERVEUR DE CONNEXION INJOIGNABLE', 'socket-closed': 'SERVEUR DE CONNEXION INJOIGNABLE',
+    unsupported: 'CE NAVIGATEUR NE PERMET PAS LE JEU EN LIGNE', 'browser-incompatible': 'CE NAVIGATEUR NE PERMET PAS LE JEU EN LIGNE',
+    'host-left': 'L\'HÔTE A QUITTÉ : SALLE FERMÉE', 'host-lost': 'CONNEXION AVEC L\'HÔTE PERDUE'
+  };
+  const MP_LOOKS = [{ body: '#ffd9a8', stripe: '#f59e0b', helmet: '#7a4a00' }, AI_LOOK[0], AI_LOOK[1], AI_LOOK[2], { body: '#ffc2c2', stripe: '#e11d48', helmet: '#7f1d1d' }, { body: '#c9f2f2', stripe: '#0d9488', helmet: '#134e4a' }];
+  const MP = { avail: net.available(), joined: false, busy: '', try: 0, code: '', pid: Math.random().toString(36).slice(2, 8), name: 'PILOTE ' + (10 + Math.floor(Math.random() * 90)), circ: 0, go: 0, seen: new Set(), peers: new Map(), roster: [], msg: null, sendT: 0 };
+  const codeIn = document.createElement('input');
+  codeIn.maxLength = 4; codeIn.placeholder = 'CODE'; codeIn.autocapitalize = 'characters'; codeIn.style.cssText = 'position:fixed;display:none;z-index:5;width:120px;height:40px;box-sizing:border-box;border-radius:8px;border:2px solid #f59e0b;background:#0c1a2c;color:#fff;text-align:center;letter-spacing:4px;font:italic 800 24px "Barlow Condensed","Arial Narrow",Arial,sans-serif;padding:0 8px;';
+  codeIn.addEventListener('input', () => { codeIn.value = codeIn.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); });
+  codeIn.addEventListener('keydown', e => { e.stopPropagation(); if (e.code === 'Enter') { codeIn.blur(); mpJoin(codeIn.value); } else if (e.code === 'Escape') codeIn.blur(); });
+  document.body.appendChild(codeIn);
+  const mpMsg = (t, c, ms) => { MP.msg = { text: t, color: c || '#ffd23f', until: performance.now() + (ms || 3000) }; };
+  const mpRand = () => { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; let s = ''; for (let i = 0; i < 4; i++) s += A[Math.floor(Math.random() * A.length)]; return s; };
+  const mpFail = code => NET_ERRORS[code] || 'CONNEXION IMPOSSIBLE (' + String(code).slice(0, 30) + ')';
+  async function mpJoin(code, create) {
+    code = (code || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); if (code.length !== 4) { mpMsg('ENTRE UN CODE DE 4 LETTRES', '#ff7a6b'); return; }
+    if (!MP.avail) return;
+    mpLeaveRoom();
+    const attempt = MP.try; codeIn.style.display = 'none'; codeIn.blur(); MP.msg = null; MP.code = code; MP.busy = create ? 'CRÉATION DE LA SALLE…' : 'CONNEXION À LA SALLE ' + code + '…';
+    for (let n = 0; ; n++) {
+      try { await net.join(code, !!create, MP.pid); break; }
+      catch (e) {
+        if (attempt !== MP.try) return;                                   // annulé ou remplacé entre-temps
+        if (create && e.code === 'unavailable-id' && n < 3) { code = MP.code = mpRand(); continue; }   // code déjà pris : un autre
+        MP.busy = ''; mpMsg(mpFail(e.code), '#ff7a6b', 6000); try { console.warn('mp', e.code); } catch (e2) {} return;
+      }
+    }
+    if (attempt !== MP.try) return;
+    MP.busy = ''; MP.joined = true; MP.go = 0; MP.peers = new Map(); MP.seen = new Set(); MP.first = true;
+    mpSend();
+  }
+  const mpCreate = () => mpJoin(mpRand(), true);
+  function mpLeaveRoom() { MP.try++; net.leave(); MP.busy = ''; MP.joined = false; MP.peers = new Map(); }
+  function mpClosed(code) {   // la salle a disparu sans qu'on l'ait demandé
+    const racing = race && race.mp, finished = racing && race.me.fin !== null;
+    mpLeaveRoom();
+    if (racing && !finished) { race = null; mode = 'lobby'; clearInput(); }
+    mpMsg(mpFail(code), '#ff7a6b', 6000);
+  }
+  net.onPeers(list => { if (MP.joined) mpPeers(list.filter(st => st.pid !== MP.pid && st.rc === MP.code)); });
+  net.onClose(mpClosed);
+  addEventListener('pagehide', () => { if (MP.joined || MP.busy) mpLeaveRoom(); });
+  function mpState() {
+    const ir = !!(race && race.mp), m = ir ? race.me : null;
+    return { pid: MP.pid, nm: MP.name, rc: MP.code, c: MP.circ, go: MP.go, ir: ir ? 1 : 0, x: ir ? Math.round(kart.x * 10) / 10 : 0, y: ir ? Math.round(kart.y * 10) / 10 : 0, a: ir ? Math.round(kart.angle * 1000) / 1000 : 0, vx: ir ? Math.round(kart.vx) : 0, vy: ir ? Math.round(kart.vy) : 0, st: ir ? Math.round((kart.steer || 0) * 100) / 100 : 0, pr: ir ? Math.round(m.prog) : 0, fin: ir && m.fin !== null ? Math.round(m.fin * 1000) / 1000 : null };
+  }
+  function mpSend() { if (MP.joined) net.send(mpState()); }
+  setInterval(() => { if (MP.joined) mpSend(); }, 66);
+  function mpPeers(list) {
+    const now = performance.now(), seen = new Set();
+    for (const st of list) { seen.add(st.pid); MP.peers.set(st.pid, { st, t: now }); }
+    for (const id of [...MP.peers.keys()]) if (!seen.has(id)) MP.peers.delete(id);
+    if (MP.first) { MP.first = false; for (const st of list) if (st.go) MP.seen.add(st.pid + ':' + st.go); }
+    if (mode === 'lobby') for (const st of list) if (st.go && !MP.seen.has(st.pid + ':' + st.go)) { MP.seen.add(st.pid + ':' + st.go); mpStart(st.c, list.map(s => s.pid)); return; }
+    if (race && race.mp) race.ais = race.ais.filter(r => { if (r.fin !== null || MP.peers.has(r.id)) return true; showToast(r.name + ' A QUITTÉ LA COURSE', '#ff7a6b', 3); return false; });   // un pilote arrivé reste classé
+    if (race && race.mp) for (const r of race.ais) { const p = MP.peers.get(r.id); if (!p || !p.st.ir) continue; const st = p.st; r.tgt = { x: st.x, y: st.y, a: st.a, vx: st.vx, vy: st.vy, st: st.st, t: now }; r.ai.prog = st.pr; r.fin = st.fin; r.gone = 0; }   // revenu au salon : on garde sa dernière position
+  }
+  function mpStart(c, others) {
+    if (!(c >= 0 && c < CIRCUITS.length)) return;
+    MP.circ = c; MP.roster = [...new Set([MP.pid, ...others])].sort().slice(0, 6);
+    MPSTART = true; try { loadDef(CIRCUITS[c], c, 'lobby'); } finally { MPSTART = false; }
+    const slot = MP.roster.indexOf(MP.pid), so = settings.opp; settings.opp = 0; startRace(slot); settings.opp = so;
+    race.mp = true; race.ais = [];
+    MP.roster.forEach((id, i) => { if (id === MP.pid) return; const p = MP.peers.get(id), nm = p ? p.st.nm : 'PILOTE'; race.ais.push({ mp: true, id, name: String(nm).slice(0, 12), look: MP_LOOKS[i % MP_LOOKS.length], fin: null, gone: 0, tgt: null, ai: { k: makeKart(-9999, -9999, 0), prog: 0 } }); });
+    MP.go = 0; mode = 'play'; syncInput(); mpSend();
+  }
+  function mpFrame() {
+    if (!(race && race.mp)) return;
+    const now = performance.now();
+    for (const r of race.ais) { const t = r.tgt, k = r.ai.k; if (!t) continue; const age = Math.min(0.3, (now - t.t) / 1000), px = t.x + t.vx * age, py = t.y + t.vy * age;
+      if (k.x < -9000) { k.x = px; k.y = py; k.angle = t.a; } else { const f = 0.35; k.x += (px - k.x) * f; k.y += (py - k.y) * f; let da = t.a - k.angle; da = Math.atan2(Math.sin(da), Math.cos(da)); k.angle += da * f; }
+      k.vx = t.vx; k.vy = t.vy; k.steer = t.st; }
+  }
+  function mpBackToLobby() { MP.go = 0; race = null; mode = 'lobby'; clearInput(); mpSend(); }
+  function mpLeave() { mpLeaveRoom(); race = null; mode = 'menu'; clearInput(); loadLevel(Math.max(0, MP.circ)); mode = 'menu'; }
+  function openLobby() { if (!MP.avail) return; MP.msg = null; mode = 'lobby'; MP.circ = Math.min(Math.max(0, menuSel), CIRCUITS.length - 1); }
+  function lobbyBack() { codeIn.blur(); mpLeaveRoom(); codeIn.style.display = 'none'; mode = 'menu'; }
+  function lobbyStart() { if (!MP.joined) return; MP.go = Date.now(); mpSend(); MP.seen.add(MP.pid + ':' + MP.go); const others = [...MP.peers.keys()]; mpStart(MP.circ, others); }
+  function lobbyCircuit(d) { MP.circ = (MP.circ + d + CIRCUITS.length) % CIRCUITS.length; mpSend(); }
+  const lbRects = [];
+  function lobbyKey(e) {
+    if (e.code === 'Escape') { lobbyBack(); return; }
+    if (MP.busy) return;
+    if (MP.joined) { if (e.code === 'ArrowLeft') lobbyCircuit(-1); else if (e.code === 'ArrowRight') lobbyCircuit(1); else if (e.code === 'Enter' && !e.repeat) lobbyStart(); }
+    else if (e.code === 'Enter' && !e.repeat) mpCreate();
+  }
+  function lobbyClick(x, y) { for (const r of lbRects) if (hit(r, x, y)) { r.act(); return; } }
+  function drawLobby() {
+    const s = DPR, W2 = innerWidth, H2 = innerHeight, pw = 520, ph = 440, k = Math.min(1, (H2 - 12) / ph, (W2 - 12) / pw), X = (W2 / k - pw) / 2, Y = Math.max(6, (H2 / k - ph) / 2);
+    ctx.setTransform(s, 0, 0, s, 0, 0); ctx.fillStyle = '#3a5a80'; ctx.fillRect(0, 0, W2, H2);
+    ctx.setTransform(s * k, 0, 0, s * k, 0, 0);
+    ctx.fillStyle = 'rgba(12,26,44,.96)'; ctx.beginPath(); ctx.roundRect(X, Y, pw, ph, 16); ctx.fill();
+    ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 38px ${FONT}`; ctx.fillText('MULTIJOUEUR', X + pw / 2, Y + 56);
+    lbRects.length = 0;
+    const btn = (x, y, w, h, label, act, o) => { o = o || {}; ctx.fillStyle = o.primary ? '#f59e0b' : 'rgba(255,255,255,.12)'; ctx.beginPath(); ctx.roundRect(x, y, w, h, 10); ctx.fill(); ctx.fillStyle = o.primary ? '#14202f' : '#fff'; ctx.font = `italic 800 ${o.size || 22}px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText(label, x + w / 2, y + h / 2 + (o.size || 22) * 0.33); lbRects.push({ x: x * k, y: y * k, w: w * k, h: h * k, act }); };
+    const sx = X * k, sy = Y * k;
+    if (MP.busy) {
+      codeIn.style.display = 'none';
+      ctx.font = `italic 800 28px ${FONT}`; ctx.fillStyle = '#ffd23f'; ctx.fillText(MP.busy, X + pw / 2, Y + 220, pw - 40);
+    } else if (!MP.joined) {
+      ctx.font = `italic 700 18px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText('JOUE EN LIGNE: CHACUN SUR SON APPAREIL, MÊME CIRCUIT, DÉPART COMMUN', X + pw / 2, Y + 92, pw - 30);
+      btn(X + 60, Y + 120, pw - 120, 56, 'CRÉER UNE SALLE', mpCreate, { primary: true, size: 26 });
+      ctx.font = `italic 700 18px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText('OU REJOINDRE UNE SALLE AVEC SON CODE', X + pw / 2, Y + 218);
+      codeIn.style.display = 'block'; codeIn.style.left = ((X + 60) * k) + 'px'; codeIn.style.top = ((Y + 236) * k) + 'px'; codeIn.style.width = (150 * k) + 'px'; codeIn.style.height = (46 * k) + 'px'; codeIn.style.fontSize = (24 * k) + 'px';
+      btn(X + 60 + 164, Y + 236, pw - 120 - 164, 46, 'REJOINDRE', () => mpJoin(codeIn.value), { size: 22 });
+    } else {
+      codeIn.style.display = 'none';
+      ctx.font = `italic 700 17px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.fillText('CODE DE LA SALLE (À DONNER AUX AMIS)', X + pw / 2, Y + 88);
+      ctx.font = `italic 800 64px ${FONT}`; ctx.fillStyle = '#ffd23f'; ctx.fillText(MP.code.split('').join(' '), X + pw / 2, Y + 148);
+      btn(X + 40, Y + 168, 52, 44, '◀', () => lobbyCircuit(-1), { size: 22 }); btn(X + pw - 92, Y + 168, 52, 44, '▶', () => lobbyCircuit(1), { size: 22 });
+      ctx.font = `italic 800 24px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText('CIRCUIT ' + (MP.circ + 1) + ' · ' + CIRCUITS[MP.circ].name.toUpperCase(), X + pw / 2, Y + 197);
+      const pl = [{ nm: MP.name, me: true }, ...[...MP.peers.values()].map(p => ({ nm: String(p.st.nm).slice(0, 14) }))].slice(0, 6);
+      ctx.textAlign = 'left'; ctx.font = `italic 700 20px ${FONT}`;
+      pl.forEach((p, i) => { const col = i % 2, row = Math.floor(i / 2), px = X + 50 + col * 220, py = Y + 244 + row * 30; ctx.fillStyle = MP_LOOKS[i % 6].stripe; ctx.beginPath(); ctx.arc(px, py - 6, 7, 0, 7); ctx.fill(); ctx.fillStyle = '#fff'; ctx.fillText(p.nm + (p.me ? '  (TOI)' : ''), px + 16, py); });
+      ctx.textAlign = 'center'; ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.fillText(pl.length < 2 ? 'EN ATTENTE DE JOUEURS…' : pl.length + ' PILOTES PRÊTS', X + pw / 2, Y + 340);
+      btn(X + 40, Y + 354, pw - 80, 52, 'DÉPART', lobbyStart, { primary: true, size: 28 });
+    }
+    btn(X + 12, Y + 14, 96, 34, '← RETOUR', lobbyBack, { size: 16 });
+    if (MP.msg && performance.now() < MP.msg.until) { ctx.font = `italic 800 20px ${FONT}`; ctx.fillStyle = MP.msg.color; ctx.textAlign = 'center'; ctx.fillText(MP.msg.text, X + pw / 2, Y + ph - 14, pw - 24); }
+    ctx.textAlign = 'left';
+  }
+
+  loadLevel(0); mode = 'menu';
+  requestAnimationFrame(frame);
+  window.__kart = { customs: () => customs, getEd: () => ed, edOpen, cuOpen, kart, input, get circ() { return circ; }, reset: restartLevel, loadLevel, physicsStep, getMode: () => mode, getLevel: () => level, getMenuSel: () => menuSel, getRecords: () => records, isUnlocked: unlocked,
+    getRace: () => race, getGhost: () => ghost, getLine, settings, getNear: () => near, getMarks: () => marks.length, getTimer: () => tm, getToast: () => toast, MP, mpPeers, mpJoin, mpCreate, mpLeave, lobbyStart };
+}
+</script>
+</body>
+</html>
