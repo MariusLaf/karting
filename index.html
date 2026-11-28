@@ -6,6 +6,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#3a5a80">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@1,700;1,800&display=swap" rel="stylesheet">
 <style>
@@ -598,7 +601,37 @@ function aiStep(ai, dt) {
   if (ai.stuck > 2.2) { const p = line.pts[q.index], p2 = line.pts[(q.index + 3) % n]; k.x = p[0]; k.y = p[1]; k.angle = Math.atan2(p2[1] - p[1], p2[0] - p[0]); k.vx = k.vy = 0; ai.stuck = 0; }
 }
 
-const CORE = { grassAmount, speedProfile, racingLine, makeAI, aiStep, distToTrackNear, collideWallsNear, generateCircuit, CFG, makeKart, stepKart, CIRCUIT, CIRCUITS, medalOf, medalRank, isUnlocked, validateCircuit, buildCircuit, distToTrack, collideWalls, cornerAt, buildTires, trackProgress, makeTimer, setRecord, updateTimer, fmtTime, fmtClock, fmtShort, fmtDelta };
+// ---------- lissage des karts distants ----------
+// On garde les derniers états horodatés par l'émetteur et on affiche la course avec un léger retard, en interpolant
+// entre deux états connus. Le retard s'adapte à l'irrégularité du réseau (70 à 300 ms).
+function netAdd(buf, s, now) {
+  const q = buf.q || (buf.q = []), last = q[q.length - 1];
+  if (last && !(s.ts > last.ts)) return false;                   // même état déjà reçu (ou plus ancien)
+  const d = now - s.ts;                                          // décalage d'horloge + temps de trajet
+  if (buf.off === undefined) { buf.off = d; buf.jit = 40; buf.delay = 110; }
+  else buf.off += d < buf.off ? d - buf.off : (d - buf.off) * 0.01;
+  buf.jit = Math.max(buf.jit * 0.97, d - buf.off);
+  const want = Math.max(70, Math.min(300, 70 + buf.jit));
+  buf.delay += Math.max(-1, Math.min(6, want - buf.delay));
+  q.push({ ts: s.ts, x: s.x, y: s.y, a: s.a, vx: s.vx, vy: s.vy, st: s.st });
+  if (q.length > 30) q.shift();
+  return true;
+}
+function netSample(buf, now) {
+  const q = buf.q; if (!q || !q.length) return null;
+  const t = Math.max(buf.t === undefined ? -Infinity : buf.t, now - buf.off - buf.delay); buf.t = t;   // le temps affiché ne recule jamais
+  const last = q[q.length - 1];
+  if (t >= last.ts) { const e = Math.min(250, t - last.ts) / 1000; return { x: last.x + last.vx * e, y: last.y + last.vy * e, a: last.a, vx: last.vx, vy: last.vy, st: last.st }; }
+  let i = q.length - 1; while (i > 0 && q[i - 1].ts > t) i--;
+  if (i === 0) return Object.assign({}, q[0]);
+  const A = q[i - 1], B = q[i], span = (B.ts - A.ts) / 1000, u = (t - A.ts) / (B.ts - A.ts), u2 = u * u, u3 = u2 * u;
+  const h0 = 2 * u3 - 3 * u2 + 1, h1 = u3 - 2 * u2 + u, h2 = -2 * u3 + 3 * u2, h3 = u3 - u2;    // courbe d'Hermite : suit les vitesses
+  const da = Math.atan2(Math.sin(B.a - A.a), Math.cos(B.a - A.a));
+  return { x: h0 * A.x + h1 * span * A.vx + h2 * B.x + h3 * span * B.vx, y: h0 * A.y + h1 * span * A.vy + h2 * B.y + h3 * span * B.vy,
+    a: A.a + da * u, vx: A.vx + (B.vx - A.vx) * u, vy: A.vy + (B.vy - A.vy) * u, st: A.st + (B.st - A.st) * u };
+}
+
+const CORE = { netAdd, netSample, grassAmount, speedProfile, racingLine, makeAI, aiStep, distToTrackNear, collideWallsNear, generateCircuit, CFG, makeKart, stepKart, CIRCUIT, CIRCUITS, medalOf, medalRank, isUnlocked, validateCircuit, buildCircuit, distToTrack, collideWalls, cornerAt, buildTires, trackProgress, makeTimer, setRecord, updateTimer, fmtTime, fmtClock, fmtShort, fmtDelta };
 // END_PHYSICS
 
 /* ===================== JEU / RENDU ===================== */
@@ -1039,8 +1072,14 @@ if (typeof document !== 'undefined') {
     if (++markTick % 3 === 0) updateMarks();
   }
   let last = performance.now(), acc = 0;
+  // En ligne, le temps que la simulation ne rattrape pas (images en retard, onglet caché) compte quand même.
+  function mpLostTime(lost) {
+    if (!(race && race.mp) || lost <= 0) return;
+    if (race.phase === 'count') race.cd = Math.max(DT, race.cd - lost);
+    else if (race.phase === 'run' && race.me.fin === null) race.t += lost;
+  }
   function frame(now) {
-    acc += Math.min(0.1, (now - last) / 1000); last = now;
+    const gap = (now - last) / 1000; acc += Math.min(0.1, gap); last = now; mpLostTime(gap - 0.1);
     if (touchUI && innerHeight > innerWidth) {
       if (mode === 'play') pauseGame();
       if (race && race.mp && !raceDone()) { while (acc >= DT) { physicsStep(); acc -= DT; } mpFrame(); } else acc = 0;
@@ -1247,7 +1286,7 @@ if (typeof document !== 'undefined') {
       ctx.font = `italic 700 16px ${FONT}`; const hw = ctx.measureText(help).width;
       ctx.fillStyle = 'rgba(12,26,44,.7)'; ctx.beginPath(); ctx.roundRect(14, IH - 48, hw + 24, 32, 8); ctx.fill();
       ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillText(help, 26, IH - 26); }
-    ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.textAlign = 'right'; ctx.fillText((level >= 0 ? 'CIRCUIT ' + (level + 1) : 'MES CIRCUITS') + ' · ' + curDef.name.toUpperCase(), IW - 20, by + bh + 22); ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.textAlign = 'right'; ctx.fillText((level >= 0 ? 'CIRCUIT ' + (level + 1) : race && race.mp ? 'PERSO' : 'MES CIRCUITS') + ' · ' + curDef.name.toUpperCase(), IW - 20, by + bh + 22); ctx.textAlign = 'left';
   }
 
   /* ---------- menu principal et pause ---------- */
@@ -1358,7 +1397,7 @@ if (typeof document !== 'undefined') {
     const running = rows.filter(r => r.fin === null && !r.out).length, won = race.rank === 1;
     ctx.textAlign = 'center'; ctx.fillStyle = won ? '#ffd23f' : '#fff'; ctx.font = `italic 800 48px ${FONT}`; ctx.fillText(won ? 'VICTOIRE !' : race.rank + 'e PLACE', px + pw / 2, py + 58);
     ctx.font = `italic 700 18px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)';
-    ctx.fillText('CIRCUIT ' + (level + 1) + ' · ' + curDef.name.toUpperCase() + ' · ' + (running ? running + ' ENCORE EN PISTE' : 'COURSE TERMINÉE'), px + pw / 2, py + 88, pw - 30);
+    ctx.fillText((level >= 0 ? 'CIRCUIT ' + (level + 1) : 'PERSO') + ' · ' + curDef.name.toUpperCase() + ' · ' + (running ? running + ' ENCORE EN PISTE' : 'COURSE TERMINÉE'), px + pw / 2, py + 88, pw - 30);
     const first = rows[0] && rows[0].fin;
     rows.forEach((r, i) => {
       const y = py + 108 + i * rh;
@@ -1391,7 +1430,7 @@ if (typeof document !== 'undefined') {
     ctx.fillStyle = 'rgba(8,16,28,.62)'; ctx.fillRect(0, 0, W2, H2);
     ctx.fillStyle = 'rgba(12,26,44,.96)'; ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 16); ctx.fill();
     ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 56px ${FONT}`; ctx.fillText(done ? 'ARRIVÉE' : race && race.mp ? 'MENU' : 'PAUSE', px + pw / 2, py + 68);
-    ctx.font = `italic 700 19px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText((level >= 0 ? 'CIRCUIT ' + (level + 1) : 'MES CIRCUITS') + ' · ' + def.name.toUpperCase(), px + pw / 2, py + 98);
+    ctx.font = `italic 700 19px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText((level >= 0 ? 'CIRCUIT ' + (level + 1) : race && race.mp ? 'PERSO' : 'MES CIRCUITS') + ' · ' + def.name.toUpperCase(), px + pw / 2, py + 98);
     if (done) {
       const nT = race.ais.length + 1, r = race.rank;
       ctx.font = `italic 800 60px ${FONT}`; ctx.fillStyle = r === 1 ? '#ffd23f' : r === 2 ? '#dfe6ee' : r === 3 ? '#d08a4a' : '#fff'; ctx.fillText(r + (r === 1 ? 'er' : 'e') + ' / ' + nT, px + pw / 2, py + 168);
@@ -1886,7 +1925,7 @@ if (typeof document !== 'undefined') {
   // n'est publié qu'une fois, il ne doit être ni perdu ni remplacé par l'état suivant.
   function peerTransport() {
     const PREFIX = 'kart-', MAX = 6, JOIN_MS = 12000, SILENCE_MS = 10000;
-    let S = null, peersFn = () => {}, closeFn = () => {};
+    let S = null, peersFn = () => {}, closeFn = () => {}, sharedFn = () => {};
     const fail = code => Object.assign(new Error(code), { code });
     const put = (c, m) => { try { if (c && c.open) c.send(m); } catch (e) {} };
     const valid = st => !!st && typeof st === 'object' && typeof st.pid === 'string';
@@ -1916,13 +1955,13 @@ if (typeof document !== 'undefined') {
         if (!g) {
           if (m.t === 'probe') {   // quelqu'un regarde la liste des salles : on se décrit puis on raccroche
             const st = s.mine || {};
-            put(c, { t: 'info', nm: st.nm, c: st.c, n: s.guests.size + 1, run: st.ir && st.fin === null ? 1 : 0 });
+            put(c, { t: 'info', nm: st.nm, c: st.c, tn: st.tn, n: s.guests.size + 1, run: st.ir && st.fin === null ? 1 : 0 });
             setTimeout(() => { try { c.close(); } catch (e) {} }, 1500); return;
           }
           if (m.t !== 'hello' || typeof m.pid !== 'string') return;
           if (s.guests.size >= MAX - 1) { put(c, { t: 'full' }); setTimeout(() => { try { c.close(); } catch (e) {} }, 1000); return; }
           s.guests.set(c, { pid: m.pid, seen: performance.now() });
-          put(c, { t: 'welcome', peers: [...s.states.values(), ...(s.mine ? [s.mine] : [])] });
+          put(c, { t: 'welcome', shared: s.shared, peers: [...s.states.values(), ...(s.mine ? [s.mine] : [])] });
           return;
         }
         g.seen = performance.now();
@@ -1938,8 +1977,9 @@ if (typeof document !== 'undefined') {
       c.on('data', m => {
         if (s.dead || !m || typeof m !== 'object') return;
         s.seen = performance.now();
-        if (m.t === 'welcome') { for (const st of Array.isArray(m.peers) ? m.peers : []) if (valid(st)) s.states.set(st.pid, st); if (s.reject) ready(s); }
+        if (m.t === 'welcome') { sharedFn(m.shared); for (const st of Array.isArray(m.peers) ? m.peers : []) if (valid(st)) s.states.set(st.pid, st); if (s.reject) ready(s); }
         else if (m.t === 'full') abort(s, 'full');
+        else if (m.t === 'track') sharedFn(m.d);
         else if (m.t === 'end') lost(s, 'host-left');
         else if (m.t === 's' && valid(m.s)) { s.states.set(m.s.pid, m.s); if (!s.reject) emit(s); }
         else if (m.t === 'bye') { s.states.delete(m.pid); if (!s.reject) emit(s); }
@@ -1962,7 +2002,7 @@ if (typeof document !== 'undefined') {
       return new Promise((resolve, reject) => {
         let peer;
         try { peer = create ? new Peer(PREFIX + code, iceOptions()) : new Peer(undefined, iceOptions()); } catch (e) { reject(fail('unsupported')); return; }
-        const s = S = { peer, host: create, up: null, guests: new Map(), states: new Map(), mine: null, seen: performance.now(), resolve, reject, dead: false };
+        const s = S = { peer, host: create, up: null, guests: new Map(), states: new Map(), mine: null, shared: null, seen: performance.now(), resolve, reject, dead: false };
         s.timer = setTimeout(() => abort(s, 'timeout'), JOIN_MS);
         peer.on('open', () => { if (s.dead) return; if (s.host) { if (s.reject) ready(s); } else if (!s.up) connectUp(s, code, pid); });
         peer.on('connection', c => { if (s.host && !s.dead) accept(s, c); else c.close(); });
@@ -1986,17 +2026,21 @@ if (typeof document !== 'undefined') {
         for (const code of codes) {
           const c = peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
           c.on('open', () => put(c, { t: 'probe' }));
-          c.on('data', m => { if (over || !m || m.t !== 'info' || found.has(code)) return; found.set(code, { code, nm: String(m.nm || 'PILOTE').slice(0, 12), c: m.c | 0, n: m.n | 0, run: !!m.run }); report(list(), false); one(); });
+          c.on('data', m => { if (over || !m || m.t !== 'info' || found.has(code)) return; found.set(code, { code, nm: (typeof m.nm === 'string' && m.nm.slice(0, 12)) || 'PILOTE', tn: typeof m.tn === 'string' ? m.tn.slice(0, 24) : '', c: m.c | 0, n: m.n | 0, run: !!m.run }); report(list(), false); one(); });
         }
       });
       return close;
+    }
+    function share(data) {   // hôte seulement : le circuit perso, trop gros pour être répété dans chaque état
+      const s = S; if (!s || !s.host || s.shared === data) return;
+      s.shared = data; toGuests(s, { t: 'track', d: data });
     }
     function send(state) {
       const s = S; if (!s || s.reject) return;
       s.mine = state;
       if (s.host) toGuests(s, { t: 's', s: state }); else put(s.up, { t: 's', s: state });
     }
-    return { available: () => typeof window.Peer === 'function' && !!window.RTCPeerConnection, join, send, scan, onPeers: f => { peersFn = f; }, onClose: f => { closeFn = f; }, leave: () => stop(S, true) };
+    return { available: () => typeof window.Peer === 'function' && !!window.RTCPeerConnection, join, send, share, scan, onShared: f => { sharedFn = f; }, onPeers: f => { peersFn = f; }, onClose: f => { closeFn = f; }, leave: () => stop(S, true) };
   }
 
   /* ---------- Multijoueur en ligne ---------- */
@@ -2008,7 +2052,7 @@ if (typeof document !== 'undefined') {
     'host-left': 'L\'HÔTE A QUITTÉ : SALLE FERMÉE', 'host-lost': 'CONNEXION AVEC L\'HÔTE PERDUE'
   };
   const MP_LOOKS = [{ body: '#ffd9a8', stripe: '#f59e0b', helmet: '#7a4a00' }, AI_LOOK[0], AI_LOOK[1], AI_LOOK[2], { body: '#ffc2c2', stripe: '#e11d48', helmet: '#7f1d1d' }, { body: '#c9f2f2', stripe: '#0d9488', helmet: '#134e4a' }];
-  const MP = { avail: net.available(), joined: false, host: false, visible: true, rooms: [], scanned: false, scanFail: false, scanStop: null, scanAt: 0, busy: '', try: 0, code: '', pid: Math.random().toString(36).slice(2, 8), name: '', alias: 'PILOTE ' + (10 + Math.floor(Math.random() * 90)), circ: 0, go: 0, rs: [], seen: new Set(), peers: new Map(), roster: [], msg: null, sendT: 0 };
+  const MP = { avail: net.available(), joined: false, host: false, track: null, visible: true, rooms: [], scanned: false, scanFail: false, scanStop: null, scanAt: 0, busy: '', try: 0, code: '', pid: Math.random().toString(36).slice(2, 8), name: '', alias: 'PILOTE ' + (10 + Math.floor(Math.random() * 90)), circ: 0, go: 0, rs: [], seen: new Set(), peers: new Map(), roster: [], msg: null, sendT: 0 };
   const NAME_KEY = 'kart-name-v1', cleanName = v => String(v || '').replace(/\s+/g, ' ').trim().toUpperCase().slice(0, 12);
   try { MP.name = cleanName(localStorage.getItem(NAME_KEY)); } catch (e) {}
   const nickIn = document.createElement('input');
@@ -2055,22 +2099,41 @@ if (typeof document !== 'undefined') {
     if (attempt !== MP.try) return;
     MP.busy = ''; MP.joined = true; MP.go = 0; MP.peers = new Map(); MP.seen = new Set(); MP.first = true;
     if (create && MP.visible && !PUBLIC_CODES.includes(code)) mpMsg('LISTE PLEINE : CETTE SALLE EST PRIVÉE', '#ffd23f', 6000);
+    if (MP.host) mpShare();
     mpSend();
   }
   const mpCreate = () => mpJoin(MP.visible ? PUBLIC_CODES[0] : mpRand(), true);
-  function mpLeaveRoom() { MP.try++; net.leave(); MP.busy = ''; MP.joined = false; MP.host = false; MP.go = 0; MP.peers = new Map(); }
+  function mpLeaveRoom() { MP.try++; net.leave(); MP.busy = ''; MP.joined = false; MP.host = false; MP.go = 0; MP.track = null; MP.peers = new Map(); }
   function mpClosed(code) {   // la salle a disparu sans qu'on l'ait demandé
     const racing = race && race.mp, finished = racing && race.me.fin !== null;
     mpLeaveRoom();
     if (racing && !finished) { race = null; mode = 'lobby'; clearInput(); }
     mpMsg(mpFail(code), '#ff7a6b', 6000);
   }
-  net.onPeers(list => { if (MP.joined) mpPeers(list.filter(st => st.pid !== MP.pid && st.rc === MP.code)); });
+  // Tout ce qui vient d'un autre joueur est vérifié ici : avec les salles visibles, n'importe qui peut envoyer n'importe quoi.
+  function cleanState(s) {
+    const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : 0), str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+    return { pid: str(s.pid, 12), rc: str(s.rc, 4), nm: str(s.nm, 12) || 'PILOTE', tn: str(s.tn, 24), h: s.h ? 1 : 0,
+      c: Number.isInteger(s.c) && s.c >= -1 && s.c < CIRCUITS.length ? s.c : 0, go: num(s.go), rs: Array.isArray(s.rs) ? s.rs.filter(x => typeof x === 'string').slice(0, 6) : null,
+      rid: num(s.rid), ir: s.ir ? 1 : 0, ts: num(s.ts), x: num(s.x), y: num(s.y), a: num(s.a), vx: num(s.vx), vy: num(s.vy), st: num(s.st), pr: num(s.pr), fin: num(s.fin) > 0 ? s.fin : null };
+  }
+  net.onPeers(list => { if (MP.joined) mpPeers(list.map(cleanState).filter(st => st.pid && st.pid !== MP.pid && st.rc === MP.code)); });
   net.onClose(mpClosed);
+  net.onShared(code => { const r = typeof code === 'string' && code.length < 20000 ? decodeCircuit(code) : null; MP.track = r && r.circuit ? Object.assign(r.circuit, { id: 'mp-' + code.length + '-' + code.slice(-24) }) : null; });   // le circuit reçu est revalidé
+  // choix de l'hôte : index dans « circuits intégrés puis mes circuits » ; les invités reçoivent -1 + le circuit lui-même
+  const mpHostCustom = () => (MP.host && MP.circ >= CIRCUITS.length ? customs[MP.circ - CIRCUITS.length] : null);
+  const mpTrackId = () => (mpHostCustom() ? -1 : MP.circ);
+  const mpCustomName = () => { const c = mpHostCustom() || (MP.circ < 0 ? MP.track : null); return c ? c.name : ''; };
+  function mpDef() {
+    if (MP.circ >= 0 && MP.circ < CIRCUITS.length) return CIRCUITS[MP.circ];
+    const c = MP.host ? mpHostCustom() : MP.track;
+    return c ? { id: c.id, name: c.name, blurb: '', spec: c.spec, custom: true, noRecord: true } : null;
+  }
+  function mpShare() { const c = mpHostCustom(); net.share(c ? encodeCircuit(c) : null); }
   addEventListener('pagehide', () => { if (MP.joined || MP.busy) mpLeaveRoom(); });
   function mpState() {
     const ir = !!(race && race.mp), m = ir ? race.me : null;
-    return { pid: MP.pid, nm: myName(), rc: MP.code, h: MP.host ? 1 : 0, c: MP.circ, go: MP.go, rs: MP.go ? MP.rs : null, rid: ir ? race.rid : 0, ir: ir ? 1 : 0, x: ir ? Math.round(kart.x * 10) / 10 : 0, y: ir ? Math.round(kart.y * 10) / 10 : 0, a: ir ? Math.round(kart.angle * 1000) / 1000 : 0, vx: ir ? Math.round(kart.vx) : 0, vy: ir ? Math.round(kart.vy) : 0, st: ir ? Math.round((kart.steer || 0) * 100) / 100 : 0, pr: ir ? Math.round(m.prog) : 0, fin: ir && m.fin !== null ? Math.round(m.fin * 1000) / 1000 : null };
+    return { pid: MP.pid, ts: Math.round(performance.now()), nm: myName(), rc: MP.code, h: MP.host ? 1 : 0, c: mpTrackId(), tn: mpCustomName(), go: MP.go, rs: MP.go ? MP.rs : null, rid: ir ? race.rid : 0, ir: ir ? 1 : 0, x: ir ? Math.round(kart.x * 10) / 10 : 0, y: ir ? Math.round(kart.y * 10) / 10 : 0, a: ir ? Math.round(kart.angle * 1000) / 1000 : 0, vx: ir ? Math.round(kart.vx) : 0, vy: ir ? Math.round(kart.vy) : 0, st: ir ? Math.round((kart.steer || 0) * 100) / 100 : 0, pr: ir ? Math.round(m.prog) : 0, fin: ir && m.fin !== null ? Math.round(m.fin * 1000) / 1000 : null };
   }
   function mpSend() { if (MP.joined) net.send(mpState()); }
   setInterval(() => { if (MP.joined) mpSend(); }, 66);
@@ -2081,10 +2144,10 @@ if (typeof document !== 'undefined') {
     if (MP.first) { MP.first = false; for (const st of list) if (st.go) MP.seen.add(st.pid + ':' + st.go); }
     const h = MP.host ? null : list.find(st => st.h);   // seul l'hôte choisit le circuit et donne le départ
     if (h) {
-      if (mode === 'lobby' && h.c >= 0 && h.c < CIRCUITS.length) MP.circ = h.c;
+      if (mode === 'lobby' && h.c >= -1 && h.c < CIRCUITS.length) MP.circ = h.c;
       if (h.go && !MP.seen.has(h.pid + ':' + h.go)) {
         MP.seen.add(h.pid + ':' + h.go);
-        if (Array.isArray(h.rs) && h.rs.includes(MP.pid) && !mpDriving()) { mpStart(h.c, h.rs, h.go); return; }
+        if (Array.isArray(h.rs) && h.rs.includes(MP.pid) && !mpDriving()) { MP.circ = h.c; mpStart(h.rs, h.go); return; }
       }
     }
     mpTrack(now);
@@ -2110,36 +2173,34 @@ if (typeof document !== 'undefined') {
     });
     for (const r of race.ais) {
       const p = MP.peers.get(r.id); if (!p || !p.st.ir || p.st.rid !== race.rid) continue;
-      const st = p.st; r.tgt = { x: st.x, y: st.y, a: st.a, vx: st.vx, vy: st.vy, st: st.st, t: now }; r.ai.prog = st.pr; r.fin = st.fin;
+      const st = p.st; netAdd(r.net, st, now); r.ai.prog = st.pr; r.fin = st.fin;
     }
     if (race.me.fin !== null) race.rank = mpRank();
   }
-  function mpStart(c, roster, rid) {
-    if (!(c >= 0 && c < CIRCUITS.length)) return;
-    MP.circ = c; const order = [...new Set(roster)].sort().slice(0, 6), slot = order.indexOf(MP.pid); if (slot < 0) return;
-    MPSTART = true; try { loadDef(CIRCUITS[c], c, 'lobby'); } finally { MPSTART = false; }
+  function mpStart(roster, rid) {
+    const def = mpDef(); if (!def) { mpMsg('CIRCUIT DE L\'HÔTE ILLISIBLE : RECHARGEZ LA PAGE', '#ff7a6b', 6000); return; }
+    const order = [...new Set(roster)].sort().slice(0, 6), slot = order.indexOf(MP.pid); if (slot < 0) return;
+    MPSTART = true; try { loadDef(def, CIRCUITS.indexOf(def), 'lobby'); } finally { MPSTART = false; }
     const so = settings.opp; settings.opp = 0; startRace(slot); settings.opp = so;
     race.mp = true; race.rid = rid; race.slot = slot; race.ais = []; race.left = [];
-    order.forEach((id, i) => { if (id === MP.pid) return; const p = MP.peers.get(id), nm = p ? p.st.nm : 'PILOTE'; race.ais.push({ mp: true, id, name: String(nm).slice(0, 12), look: MP_LOOKS[i % MP_LOOKS.length], fin: null, on: false, tgt: null, ai: { k: makeKart(-9999, -9999, 0), prog: 0 } }); });
+    order.forEach((id, i) => { if (id === MP.pid) return; const p = MP.peers.get(id), nm = p ? p.st.nm : 'PILOTE'; race.ais.push({ mp: true, id, name: String(nm).slice(0, 12), look: MP_LOOKS[i % MP_LOOKS.length], fin: null, on: false, net: {}, ai: { k: makeKart(-9999, -9999, 0), prog: 0 } }); });
     MP.go = 0; mode = 'play'; pauseSel = 0; syncInput(); mpSend();
   }
   function mpFrame() {
     if (!(race && race.mp)) return;
     const now = performance.now();
-    for (const r of race.ais) { const t = r.tgt, k = r.ai.k; if (!t) continue; const age = Math.min(0.3, (now - t.t) / 1000), px = t.x + t.vx * age, py = t.y + t.vy * age;
-      if (k.x < -9000) { k.x = px; k.y = py; k.angle = t.a; } else { const f = 0.35; k.x += (px - k.x) * f; k.y += (py - k.y) * f; let da = t.a - k.angle; da = Math.atan2(Math.sin(da), Math.cos(da)); k.angle += da * f; }
-      k.vx = t.vx; k.vy = t.vy; k.steer = t.st; }
+    for (const r of race.ais) { const p = netSample(r.net, now); if (!p) continue; const k = r.ai.k; k.x = p.x; k.y = p.y; k.angle = p.a; k.vx = p.vx; k.vy = p.vy; k.steer = p.st; }
   }
   function mpBackToLobby() { MP.go = 0; race = null; mode = 'lobby'; clearInput(); mpSend(); }
-  function mpLeave() { mpLeaveRoom(); race = null; mode = 'menu'; clearInput(); loadLevel(Math.max(0, MP.circ)); mode = 'menu'; }
+  function mpLeave() { mpLeaveRoom(); race = null; mode = 'menu'; clearInput(); loadLevel(MP.circ >= 0 && MP.circ < CIRCUITS.length ? MP.circ : 0); mode = 'menu'; }
   function openLobby() { if (!MP.avail) return; MP.msg = null; mode = 'lobby'; codeIn.value = ''; MP.rooms = []; MP.scanned = false; MP.scanFail = false; MP.circ = Math.min(Math.max(0, menuSel), CIRCUITS.length - 1); }
   function lobbyBack() { hideInputs(); mpLeaveRoom(); mode = 'menu'; }
   function lobbyStart() {
     if (!MP.joined || !MP.host || mpDriving()) return;
     MP.rs = [MP.pid, ...[...MP.peers.values()].filter(p => mpFree(p.st)).map(p => p.st.pid)].sort().slice(0, 6);
-    MP.go = Date.now(); const go = MP.go; mpSend(); mpStart(MP.circ, MP.rs, go);
+    mpShare(); MP.go = Date.now(); const go = MP.go; mpSend(); mpStart(MP.rs, go);
   }
-  function lobbyCircuit(d) { if (!MP.host) return; MP.circ = (MP.circ + d + CIRCUITS.length) % CIRCUITS.length; mpSend(); }
+  function lobbyCircuit(d) { if (!MP.host) return; const n = CIRCUITS.length + customs.length; MP.circ = (MP.circ + d + n) % n; mpShare(); mpSend(); }
   const lbRects = [];
   function lobbyKey(e) {
     if (e.code === 'Escape') { lobbyBack(); return; }
@@ -2179,7 +2240,7 @@ if (typeof document !== 'undefined') {
         const y = Y + 68 + i * 54, full = r.n >= 6, def = CIRCUITS[r.c] || CIRCUITS[0];
         ctx.fillStyle = full ? 'rgba(255,255,255,.05)' : 'rgba(255,255,255,.12)'; ctx.beginPath(); ctx.roundRect(lx, y, lw, 48, 10); ctx.fill();
         ctx.textAlign = 'left'; ctx.font = `italic 800 21px ${FONT}`; ctx.fillStyle = full ? 'rgba(255,255,255,.45)' : '#fff'; ctx.fillText('SALLE DE ' + r.nm, lx + 12, y + 21, lw - 80);
-        ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.65)'; ctx.fillText('CIRCUIT ' + (CIRCUITS.indexOf(def) + 1) + ' · ' + def.name.toUpperCase() + (r.run ? ' · EN COURSE' : ''), lx + 12, y + 40, lw - 80);
+        ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.65)'; ctx.fillText((r.c < 0 ? 'PERSO · ' + r.tn.toUpperCase() : 'CIRCUIT ' + (CIRCUITS.indexOf(def) + 1) + ' · ' + def.name.toUpperCase()) + (r.run ? ' · EN COURSE' : ''), lx + 12, y + 40, lw - 80);
         ctx.textAlign = 'right'; ctx.font = `italic 800 20px ${FONT}`; ctx.fillStyle = full ? '#ff7a6b' : '#ffd23f'; ctx.fillText(r.n + ' / 6', lx + lw - 12, y + 31);
         if (!full) lbRects.push({ x: lx * k, y: y * k, w: lw * k, h: 48 * k, act: () => mpJoin(r.code) });
       });
@@ -2193,7 +2254,7 @@ if (typeof document !== 'undefined') {
       ctx.font = `italic 700 17px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.fillText(PUBLIC_CODES.includes(MP.code) ? 'SALLE VISIBLE DANS LA LISTE · CODE' : 'CODE DE LA SALLE (À DONNER AUX AMIS)', X + pw / 2, Y + 88);
       ctx.font = `italic 800 64px ${FONT}`; ctx.fillStyle = '#ffd23f'; ctx.fillText(MP.code.split('').join(' '), X + pw / 2, Y + 148);
       if (MP.host) { btn(X + 40, Y + 168, 52, 44, '◀', () => lobbyCircuit(-1), { size: 22 }); btn(X + pw - 92, Y + 168, 52, 44, '▶', () => lobbyCircuit(1), { size: 22 }); }
-      ctx.textAlign = 'center'; ctx.font = `italic 800 24px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText('CIRCUIT ' + (MP.circ + 1) + ' · ' + CIRCUITS[MP.circ].name.toUpperCase(), X + pw / 2, Y + 197);
+      ctx.textAlign = 'center'; ctx.font = `italic 800 24px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(MP.circ >= 0 && MP.circ < CIRCUITS.length ? 'CIRCUIT ' + (MP.circ + 1) + ' · ' + CIRCUITS[MP.circ].name.toUpperCase() : (MP.host ? 'MON CIRCUIT · ' : 'PERSO · ') + mpCustomName().toUpperCase(), X + pw / 2, Y + 197, MP.host ? pw - 200 : pw - 60);
       // même ordre (et mêmes couleurs) que la grille : par pid
       const pl = [{ pid: MP.pid, nm: myName(), me: true, h: MP.host }, ...[...MP.peers.values()].map(p => ({ pid: p.st.pid, nm: String(p.st.nm).slice(0, 12), h: p.st.h, away: !mpFree(p.st) }))].sort((a, b) => (a.pid < b.pid ? -1 : 1)).slice(0, 6);
       ctx.textAlign = 'left'; ctx.font = `italic 700 20px ${FONT}`;
@@ -2210,8 +2271,9 @@ if (typeof document !== 'undefined') {
 
   loadLevel(0); mode = 'menu';
   requestAnimationFrame(frame);
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});   // installable (Android) et jouable hors connexion
   window.__kart = { customs: () => customs, getEd: () => ed, edOpen, cuOpen, kart, input, get circ() { return circ; }, reset: restartLevel, loadLevel, physicsStep, getMode: () => mode, getLevel: () => level, getMenuSel: () => menuSel, getRecords: () => records, isUnlocked: unlocked,
-    getRace: () => race, getGhost: () => ghost, getLine, settings, getNear: () => near, getMarks: () => marks.length, getTimer: () => tm, getToast: () => toast, MP, mpPeers, mpJoin, mpCreate, mpLeave, lobbyStart, pauseItems, toggleVisible };
+    getRace: () => race, getGhost: () => ghost, getLine, settings, getNear: () => near, getMarks: () => marks.length, getTimer: () => tm, getToast: () => toast, MP, mpPeers, mpJoin, mpCreate, mpLeave, lobbyStart, pauseItems, toggleVisible, getDef: () => curDef };
 }
 </script>
 </body>

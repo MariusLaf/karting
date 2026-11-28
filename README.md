@@ -5,10 +5,13 @@ Jeu de kart vu de dessus, dans le navigateur (ordinateur et mobile) : circuits �
 ## Jouer
 Ouvrir `index.html`, ou la page publiée sur GitHub Pages.
 
+## Installer sur Android
+Ouvrir le jeu publié dans Chrome, menu **⋮**, puis **Installer l'application** (ou **Ajouter à l'écran d'accueil → Installer**). Le solo fonctionne ensuite sans connexion.
+
 ## Multijoueur
 1. Chacun ouvre **MULTIJOUEUR** et tape son nom (mémorisé sur l'appareil).
 2. Un joueur fait **CRÉER UNE SALLE** ; les autres la touchent dans la liste **SALLES OUVERTES**. En mode **PRIVÉE**, la salle n'apparaît pas : il faut donner son code à 4 lettres.
-3. L'hôte choisit le circuit et appuie sur **DÉPART** (3 tours).
+3. L'hôte choisit le circuit avec ◀ ▶ (les circuits du jeu, puis les siens créés dans **MES CIRCUITS**) et appuie sur **DÉPART** (3 tours). Les invités reçoivent le circuit pour la course, sans qu'il soit ajouté aux leurs.
 4. À l'arrivée, le classement se complète en direct et l'hôte peut **REJOUER**.
 
 Une salle **visible** (réglage par défaut) peut être rejointe par n'importe quelle personne qui ouvre le jeu.
