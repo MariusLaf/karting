@@ -1049,6 +1049,7 @@ if (typeof document !== 'undefined') {
     const live = mode === 'play' || (mode === 'pause' && race && race.mp && !raceDone());   // en ligne, la course ne s'arrête pas
     if (live) { while (acc >= DT) { physicsStep(); acc -= DT; } } else acc = 0;
     if (mode !== 'lobby') hideInputs();
+    mpScanTick();
     mpFrame();
     draw();
     requestAnimationFrame(frame);
@@ -1891,6 +1892,7 @@ if (typeof document !== 'undefined') {
     const valid = st => !!st && typeof st === 'object' && typeof st.pid === 'string';
     const emit = s => { if (S === s) peersFn([...s.states.values()]); };
     const toGuests = (s, m, except) => { for (const c of s.guests.keys()) if (c !== except) put(c, m); };
+    const iceOptions = () => Array.isArray(window.KART_ICE) && window.KART_ICE.length ? { config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, ...window.KART_ICE.flat()] } } : {};   // relais de turn.js
     function stop(s, farewell) {
       if (!s || s.dead) return;
       s.dead = true; clearTimeout(s.timer); clearInterval(s.watch); if (S === s) S = null;
@@ -1912,6 +1914,11 @@ if (typeof document !== 'undefined') {
         if (s.dead || !m || typeof m !== 'object') return;
         const g = s.guests.get(c);
         if (!g) {
+          if (m.t === 'probe') {   // quelqu'un regarde la liste des salles : on se décrit puis on raccroche
+            const st = s.mine || {};
+            put(c, { t: 'info', nm: st.nm, c: st.c, n: s.guests.size + 1, run: st.ir && st.fin === null ? 1 : 0 });
+            setTimeout(() => { try { c.close(); } catch (e) {} }, 1500); return;
+          }
           if (m.t !== 'hello' || typeof m.pid !== 'string') return;
           if (s.guests.size >= MAX - 1) { put(c, { t: 'full' }); setTimeout(() => { try { c.close(); } catch (e) {} }, 1000); return; }
           s.guests.set(c, { pid: m.pid, seen: performance.now() });
@@ -1954,8 +1961,7 @@ if (typeof document !== 'undefined') {
       stop(S, true);
       return new Promise((resolve, reject) => {
         let peer;
-        const ice = Array.isArray(window.KART_ICE) && window.KART_ICE.length ? { config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, ...window.KART_ICE.flat()] } } : {};   // relais de turn.js
-        try { peer = create ? new Peer(PREFIX + code, ice) : new Peer(undefined, ice); } catch (e) { reject(fail('unsupported')); return; }
+        try { peer = create ? new Peer(PREFIX + code, iceOptions()) : new Peer(undefined, iceOptions()); } catch (e) { reject(fail('unsupported')); return; }
         const s = S = { peer, host: create, up: null, guests: new Map(), states: new Map(), mine: null, seen: performance.now(), resolve, reject, dead: false };
         s.timer = setTimeout(() => abort(s, 'timeout'), JOIN_MS);
         peer.on('open', () => { if (s.dead) return; if (s.host) { if (s.reject) ready(s); } else if (!s.up) connectUp(s, code, pid); });
@@ -1965,12 +1971,32 @@ if (typeof document !== 'undefined') {
         watch(s);
       });
     }
+    // interroge une liste de codes ; report(salles, fini) est appelé à chaque réponse puis à la fin (salles = null si échec)
+    function scan(codes, report) {
+      let peer, opened = false, over = false, left = codes.length;
+      try { peer = new Peer(undefined, iceOptions()); } catch (e) { return null; }
+      const found = new Map(), list = () => codes.filter(c => found.has(c)).map(c => found.get(c));
+      const close = () => { over = true; clearTimeout(timer); setTimeout(() => { try { peer.destroy(); } catch (e) {} }, 0); };
+      const end = ok => { if (over) return; close(); report(ok ? list() : null, true); };
+      const one = () => { if (--left <= 0) end(true); };
+      const timer = setTimeout(() => end(opened), 7000);
+      peer.on('error', e => { if (e && e.type === 'peer-unavailable') one(); else end(false); });
+      peer.on('open', () => {
+        if (over || opened) return; opened = true;
+        for (const code of codes) {
+          const c = peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
+          c.on('open', () => put(c, { t: 'probe' }));
+          c.on('data', m => { if (over || !m || m.t !== 'info' || found.has(code)) return; found.set(code, { code, nm: String(m.nm || 'PILOTE').slice(0, 12), c: m.c | 0, n: m.n | 0, run: !!m.run }); report(list(), false); one(); });
+        }
+      });
+      return close;
+    }
     function send(state) {
       const s = S; if (!s || s.reject) return;
       s.mine = state;
       if (s.host) toGuests(s, { t: 's', s: state }); else put(s.up, { t: 's', s: state });
     }
-    return { available: () => typeof window.Peer === 'function' && !!window.RTCPeerConnection, join, send, onPeers: f => { peersFn = f; }, onClose: f => { closeFn = f; }, leave: () => stop(S, true) };
+    return { available: () => typeof window.Peer === 'function' && !!window.RTCPeerConnection, join, send, scan, onPeers: f => { peersFn = f; }, onClose: f => { closeFn = f; }, leave: () => stop(S, true) };
   }
 
   /* ---------- Multijoueur en ligne ---------- */
@@ -1982,7 +2008,7 @@ if (typeof document !== 'undefined') {
     'host-left': 'L\'HÔTE A QUITTÉ : SALLE FERMÉE', 'host-lost': 'CONNEXION AVEC L\'HÔTE PERDUE'
   };
   const MP_LOOKS = [{ body: '#ffd9a8', stripe: '#f59e0b', helmet: '#7a4a00' }, AI_LOOK[0], AI_LOOK[1], AI_LOOK[2], { body: '#ffc2c2', stripe: '#e11d48', helmet: '#7f1d1d' }, { body: '#c9f2f2', stripe: '#0d9488', helmet: '#134e4a' }];
-  const MP = { avail: net.available(), joined: false, host: false, busy: '', try: 0, code: '', pid: Math.random().toString(36).slice(2, 8), name: '', alias: 'PILOTE ' + (10 + Math.floor(Math.random() * 90)), circ: 0, go: 0, rs: [], seen: new Set(), peers: new Map(), roster: [], msg: null, sendT: 0 };
+  const MP = { avail: net.available(), joined: false, host: false, visible: true, rooms: [], scanned: false, scanFail: false, scanStop: null, scanAt: 0, busy: '', try: 0, code: '', pid: Math.random().toString(36).slice(2, 8), name: '', alias: 'PILOTE ' + (10 + Math.floor(Math.random() * 90)), circ: 0, go: 0, rs: [], seen: new Set(), peers: new Map(), roster: [], msg: null, sendT: 0 };
   const NAME_KEY = 'kart-name-v1', cleanName = v => String(v || '').replace(/\s+/g, ' ').trim().toUpperCase().slice(0, 12);
   try { MP.name = cleanName(localStorage.getItem(NAME_KEY)); } catch (e) {}
   const nickIn = document.createElement('input');
@@ -1991,6 +2017,19 @@ if (typeof document !== 'undefined') {
   nickIn.addEventListener('keydown', e => { e.stopPropagation(); if (e.code === 'Enter' || e.code === 'Escape') nickIn.blur(); });
   document.body.appendChild(nickIn);
   const myName = () => MP.name || MP.alias;
+  // salles visibles : des codes réservés (avec un chiffre, jamais tirés au hasard) que la liste interroge
+  const PUBLIC_CODES = ['PUB1', 'PUB2', 'PUB3', 'PUB4', 'PUB5', 'PUB6'], VIS_KEY = 'kart-visible-v1';
+  try { MP.visible = localStorage.getItem(VIS_KEY) !== '0'; } catch (e) {}
+  function toggleVisible() { MP.visible = !MP.visible; try { localStorage.setItem(VIS_KEY, MP.visible ? '1' : '0'); } catch (e) {} }
+  function mpScanTick() {
+    if (!(mode === 'lobby' && MP.avail && !MP.joined && !MP.busy)) { if (MP.scanStop) { MP.scanStop(); MP.scanStop = null; } MP.scanAt = 0; return; }
+    if (MP.scanStop || performance.now() < MP.scanAt) return;
+    MP.scanStop = net.scan(PUBLIC_CODES, (rooms, done) => {
+      if (rooms) { if (done) { MP.rooms = rooms; MP.scanned = true; } else MP.rooms = [...MP.rooms.filter(r => !rooms.some(x => x.code === r.code)), ...rooms].sort((a, b) => (a.code < b.code ? -1 : 1)); }
+      if (done) { MP.scanFail = !rooms; MP.scanStop = null; MP.scanAt = performance.now() + 4000; }
+    });
+    if (!MP.scanStop) { MP.scanFail = true; MP.scanAt = performance.now() + 8000; }
+  }
   const codeIn = document.createElement('input');
   codeIn.maxLength = 4; codeIn.placeholder = 'CODE'; codeIn.autocapitalize = 'characters'; codeIn.style.cssText = 'position:fixed;display:none;z-index:5;width:120px;height:40px;box-sizing:border-box;border-radius:8px;border:2px solid #f59e0b;background:#0c1a2c;color:#fff;text-align:center;letter-spacing:4px;font:italic 800 24px "Barlow Condensed","Arial Narrow",Arial,sans-serif;padding:0 8px;';
   codeIn.addEventListener('input', () => { codeIn.value = codeIn.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); });
@@ -2009,15 +2048,16 @@ if (typeof document !== 'undefined') {
       try { await net.join(code, !!create, MP.pid); break; }
       catch (e) {
         if (attempt !== MP.try) return;                                   // annulé ou remplacé entre-temps
-        if (create && e.code === 'unavailable-id' && n < 3) { code = MP.code = mpRand(); continue; }   // code déjà pris : un autre
+        if (create && e.code === 'unavailable-id' && n < PUBLIC_CODES.length + 3) { const i = PUBLIC_CODES.indexOf(code); code = MP.code = i >= 0 && i + 1 < PUBLIC_CODES.length ? PUBLIC_CODES[i + 1] : mpRand(); continue; }   // code déjà pris : le suivant
         MP.busy = ''; mpMsg(mpFail(e.code), '#ff7a6b', 6000); try { console.warn('mp', e.code); } catch (e2) {} return;
       }
     }
     if (attempt !== MP.try) return;
     MP.busy = ''; MP.joined = true; MP.go = 0; MP.peers = new Map(); MP.seen = new Set(); MP.first = true;
+    if (create && MP.visible && !PUBLIC_CODES.includes(code)) mpMsg('LISTE PLEINE : CETTE SALLE EST PRIVÉE', '#ffd23f', 6000);
     mpSend();
   }
-  const mpCreate = () => mpJoin(mpRand(), true);
+  const mpCreate = () => mpJoin(MP.visible ? PUBLIC_CODES[0] : mpRand(), true);
   function mpLeaveRoom() { MP.try++; net.leave(); MP.busy = ''; MP.joined = false; MP.host = false; MP.go = 0; MP.peers = new Map(); }
   function mpClosed(code) {   // la salle a disparu sans qu'on l'ait demandé
     const racing = race && race.mp, finished = racing && race.me.fin !== null;
@@ -2092,7 +2132,7 @@ if (typeof document !== 'undefined') {
   }
   function mpBackToLobby() { MP.go = 0; race = null; mode = 'lobby'; clearInput(); mpSend(); }
   function mpLeave() { mpLeaveRoom(); race = null; mode = 'menu'; clearInput(); loadLevel(Math.max(0, MP.circ)); mode = 'menu'; }
-  function openLobby() { if (!MP.avail) return; MP.msg = null; mode = 'lobby'; codeIn.value = ''; MP.circ = Math.min(Math.max(0, menuSel), CIRCUITS.length - 1); }
+  function openLobby() { if (!MP.avail) return; MP.msg = null; mode = 'lobby'; codeIn.value = ''; MP.rooms = []; MP.scanned = false; MP.scanFail = false; MP.circ = Math.min(Math.max(0, menuSel), CIRCUITS.length - 1); }
   function lobbyBack() { hideInputs(); mpLeaveRoom(); mode = 'menu'; }
   function lobbyStart() {
     if (!MP.joined || !MP.host || mpDriving()) return;
@@ -2109,11 +2149,11 @@ if (typeof document !== 'undefined') {
   }
   function lobbyClick(x, y) { for (const r of lbRects) if (hit(r, x, y)) { r.act(); return; } }
   function drawLobby() {
-    const s = DPR, W2 = innerWidth, H2 = innerHeight, pw = 520, ph = 440, k = Math.min(1, (H2 - 12) / ph, (W2 - 12) / pw), X = (W2 / k - pw) / 2, Y = Math.max(6, (H2 / k - ph) / 2);
+    const s = DPR, W2 = innerWidth, H2 = innerHeight, entry = !MP.joined && !MP.busy, pw = entry ? 900 : 520, ph = 440, k = Math.min(1, (H2 - 12) / ph, (W2 - 12) / pw), X = (W2 / k - pw) / 2, Y = Math.max(6, (H2 / k - ph) / 2);
     ctx.setTransform(s, 0, 0, s, 0, 0); ctx.fillStyle = '#3a5a80'; ctx.fillRect(0, 0, W2, H2);
     ctx.setTransform(s * k, 0, 0, s * k, 0, 0);
     ctx.fillStyle = 'rgba(12,26,44,.96)'; ctx.beginPath(); ctx.roundRect(X, Y, pw, ph, 16); ctx.fill();
-    ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 38px ${FONT}`; ctx.fillText('MULTIJOUEUR', X + pw / 2, Y + 56);
+    ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 38px ${FONT}`; ctx.fillText('MULTIJOUEUR', X + (entry ? 260 : pw / 2), Y + 56);
     lbRects.length = 0;
     const btn = (x, y, w, h, label, act, o) => { o = o || {}; ctx.fillStyle = o.primary ? '#f59e0b' : 'rgba(255,255,255,.12)'; ctx.beginPath(); ctx.roundRect(x, y, w, h, 10); ctx.fill(); ctx.fillStyle = o.primary ? '#14202f' : '#fff'; ctx.font = `italic 800 ${o.size || 22}px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText(label, x + w / 2, y + h / 2 + (o.size || 22) * 0.33); lbRects.push({ x: x * k, y: y * k, w: w * k, h: h * k, act }); };
     const sx = X * k, sy = Y * k;
@@ -2122,16 +2162,35 @@ if (typeof document !== 'undefined') {
       hideInputs();
       ctx.font = `italic 800 28px ${FONT}`; ctx.fillStyle = '#ffd23f'; ctx.fillText(MP.busy, X + pw / 2, Y + 220, pw - 40);
     } else if (!MP.joined) {
-      ctx.font = `italic 700 18px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText('JOUE EN LIGNE : CHACUN SUR SON APPAREIL', X + pw / 2, Y + 88, pw - 30);
+      const mid = X + 260;   // colonne de gauche : 520 px
+      ctx.font = `italic 700 18px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText('JOUE EN LIGNE : CHACUN SUR SON APPAREIL', mid, Y + 88, 490);
       ctx.fillText('TON NOM', X + 130, Y + 134);
       place(nickIn, X + 196, Y + 106, 264, 44);
-      btn(X + 60, Y + 166, pw - 120, 56, 'CRÉER UNE SALLE', mpCreate, { primary: true, size: 26 });
-      ctx.font = `italic 700 18px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText('OU REJOINDRE UNE SALLE AVEC SON CODE', X + pw / 2, Y + 262);
-      place(codeIn, X + 60, Y + 280, 150, 46);
-      btn(X + 60 + 164, Y + 280, pw - 120 - 164, 46, 'REJOINDRE', () => mpJoin(codeIn.value), { size: 22 });
+      btn(X + 60, Y + 166, 262, 56, 'CRÉER UNE SALLE', mpCreate, { primary: true, size: 26 });
+      btn(X + 332, Y + 166, 128, 56, MP.visible ? 'VISIBLE ✓' : 'PRIVÉE', toggleVisible, { size: 20 });
+      ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.fillText(MP.visible ? 'TOUS LES JOUEURS VERRONT TA SALLE' : 'SEULS CEUX QUI ONT TON CODE PEUVENT ENTRER', mid, Y + 242, 420);
+      ctx.font = `italic 700 18px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText('OU REJOINDRE AVEC UN CODE', mid, Y + 280);
+      place(codeIn, X + 60, Y + 298, 150, 46);
+      btn(X + 60 + 164, Y + 298, 236, 46, 'REJOINDRE', () => mpJoin(codeIn.value), { size: 22 });
+      const lx = X + 520, lw = pw - 540;
+      ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.fillRect(lx - 14, Y + 24, 2, ph - 70);
+      ctx.textAlign = 'center'; ctx.font = `italic 800 24px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText('SALLES OUVERTES', lx + lw / 2, Y + 50);
+      MP.rooms.slice(0, 6).forEach((r, i) => {
+        const y = Y + 68 + i * 54, full = r.n >= 6, def = CIRCUITS[r.c] || CIRCUITS[0];
+        ctx.fillStyle = full ? 'rgba(255,255,255,.05)' : 'rgba(255,255,255,.12)'; ctx.beginPath(); ctx.roundRect(lx, y, lw, 48, 10); ctx.fill();
+        ctx.textAlign = 'left'; ctx.font = `italic 800 21px ${FONT}`; ctx.fillStyle = full ? 'rgba(255,255,255,.45)' : '#fff'; ctx.fillText('SALLE DE ' + r.nm, lx + 12, y + 21, lw - 80);
+        ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.65)'; ctx.fillText('CIRCUIT ' + (CIRCUITS.indexOf(def) + 1) + ' · ' + def.name.toUpperCase() + (r.run ? ' · EN COURSE' : ''), lx + 12, y + 40, lw - 80);
+        ctx.textAlign = 'right'; ctx.font = `italic 800 20px ${FONT}`; ctx.fillStyle = full ? '#ff7a6b' : '#ffd23f'; ctx.fillText(r.n + ' / 6', lx + lw - 12, y + 31);
+        if (!full) lbRects.push({ x: lx * k, y: y * k, w: lw * k, h: 48 * k, act: () => mpJoin(r.code) });
+      });
+      if (!MP.rooms.length) {
+        ctx.textAlign = 'center'; ctx.font = `italic 700 18px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)';
+        ctx.fillText(MP.scanFail ? 'LISTE INDISPONIBLE POUR L\'INSTANT' : MP.scanned ? 'AUCUNE SALLE POUR L\'INSTANT' : 'RECHERCHE…', lx + lw / 2, Y + 200, lw);
+      }
+      ctx.textAlign = 'center';
     } else {
       hideInputs();
-      ctx.font = `italic 700 17px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.fillText('CODE DE LA SALLE (À DONNER AUX AMIS)', X + pw / 2, Y + 88);
+      ctx.font = `italic 700 17px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.fillText(PUBLIC_CODES.includes(MP.code) ? 'SALLE VISIBLE DANS LA LISTE · CODE' : 'CODE DE LA SALLE (À DONNER AUX AMIS)', X + pw / 2, Y + 88);
       ctx.font = `italic 800 64px ${FONT}`; ctx.fillStyle = '#ffd23f'; ctx.fillText(MP.code.split('').join(' '), X + pw / 2, Y + 148);
       if (MP.host) { btn(X + 40, Y + 168, 52, 44, '◀', () => lobbyCircuit(-1), { size: 22 }); btn(X + pw - 92, Y + 168, 52, 44, '▶', () => lobbyCircuit(1), { size: 22 }); }
       ctx.textAlign = 'center'; ctx.font = `italic 800 24px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText('CIRCUIT ' + (MP.circ + 1) + ' · ' + CIRCUITS[MP.circ].name.toUpperCase(), X + pw / 2, Y + 197);
@@ -2152,7 +2211,7 @@ if (typeof document !== 'undefined') {
   loadLevel(0); mode = 'menu';
   requestAnimationFrame(frame);
   window.__kart = { customs: () => customs, getEd: () => ed, edOpen, cuOpen, kart, input, get circ() { return circ; }, reset: restartLevel, loadLevel, physicsStep, getMode: () => mode, getLevel: () => level, getMenuSel: () => menuSel, getRecords: () => records, isUnlocked: unlocked,
-    getRace: () => race, getGhost: () => ghost, getLine, settings, getNear: () => near, getMarks: () => marks.length, getTimer: () => tm, getToast: () => toast, MP, mpPeers, mpJoin, mpCreate, mpLeave, lobbyStart, pauseItems };
+    getRace: () => race, getGhost: () => ghost, getLine, settings, getNear: () => near, getMarks: () => marks.length, getTimer: () => tm, getToast: () => toast, MP, mpPeers, mpJoin, mpCreate, mpLeave, lobbyStart, pauseItems, toggleVisible };
 }
 </script>
 </body>

@@ -7,11 +7,11 @@ Ouvrir `index.html`, ou la page publiée sur GitHub Pages.
 
 ## Multijoueur
 1. Chacun ouvre **MULTIJOUEUR** et tape son nom (mémorisé sur l'appareil).
-2. Un joueur fait **CRÉER UNE SALLE** et donne le code à 4 lettres ; les autres le tapent puis **REJOINDRE**.
+2. Un joueur fait **CRÉER UNE SALLE** ; les autres la touchent dans la liste **SALLES OUVERTES**. En mode **PRIVÉE**, la salle n'apparaît pas : il faut donner son code à 4 lettres.
 3. L'hôte choisit le circuit et appuie sur **DÉPART** (3 tours).
 4. À l'arrivée, le classement se complète en direct et l'hôte peut **REJOUER**.
 
-Pour l'instant, la connexion n'est fiable que si les joueurs sont sur le même réseau.
+Une salle **visible** (réglage par défaut) peut être rejointe par n'importe quelle personne qui ouvre le jeu.
 
 La salle dépend de l'hôte : s'il quitte, elle se ferme. La mise en relation passe par le serveur public gratuit de PeerJS (sans garantie de disponibilité), puis les joueurs communiquent directement en WebRTC, ce qui expose leur adresse IP aux autres. Certains réseaux d'entreprise ou mobiles peuvent bloquer la connexion.
 
