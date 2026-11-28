@@ -165,15 +165,15 @@ const CIRCUITS = [
 // Grands Prix : tracés simplifiés à partir de https://github.com/bacinger/f1-circuits (licence MIT, voir circuits.LICENSE),
 // réduits et ajustés au moteur du jeu. Hors de la progression par médailles : tous ouverts.
 const GP_CIRCUITS = [
-  { id: 'gp-spielberg', name: 'Spielberg', blurb: 'Court et rapide, en montagnes russes', gp: true, medals: { bronze: 31.5, silver: 27.0, gold: 24.8 },
+  { id: 'gp-spielberg', name: 'Spielberg', blurb: 'Court et rapide, en montagnes russes', gp: true, medals: { bronze: 25.5, silver: 22.5, gold: 21.5 },
     spec: {"halfWidth":58,"runoff":40,"kartRadius":14,"vertices":[[-153,926,137],[-435,526,600],[-609,235,455],[-789,-156,600],[-915,-313,128],[-1339,-682,85],[-806,-658,85],[-48,-532,89],[343,-515,271],[428,-450,161],[270,-235,311],[4,-209,362],[-347,-266,111],[-483,-220,167],[-517,-70,189],[-328,259,85],[-164,330,132],[-3,128,311],[181,64,332],[1073,45,117],[1192,60,91],[1324,479,85],[1093,579,244]],"start":22} },
-  { id: 'gp-monza', name: 'Monza', blurb: 'Très longues droites et chicanes', gp: true, medals: { bronze: 34.0, silver: 29.5, gold: 28.4 },
+  { id: 'gp-monza', name: 'Monza', blurb: 'Très longues droites et chicanes', gp: true, medals: { bronze: 30.5, silver: 27, gold: 26.2 },
     spec: {"halfWidth":58,"runoff":40,"kartRadius":14,"vertices":[[-782,920,215],[-684,-212,175],[-593,-268,120],[-660,-499,367],[-638,-819,114],[-610,-955,160],[-499,-1153,156],[-235,-1305,85],[-36,-1349,471],[693,-1397,149],[732,-1467,148],[1276,-1632,285],[1367,-1658,204],[1450,-1563,123],[1496,-1086,185],[1485,-1027,123],[893,-705,434],[764,-608,600],[-93,139,85],[-99,338,136],[-238,492,199],[-419,2250,209],[-444,2338,147],[-561,2403,242],[-771,2328,334],[-848,2083,396],[-865,1669,328]],"start":26} },
-  { id: 'gp-silverstone', name: 'Silverstone', blurb: 'Grandes courbes enchaînées', gp: true, medals: { bronze: 38.0, silver: 32.9, gold: 31.6 },
+  { id: 'gp-silverstone', name: 'Silverstone', blurb: 'Grandes courbes enchaînées', gp: true, medals: { bronze: 34.5, silver: 30.6, gold: 29.6 },
     spec: {"halfWidth":58,"runoff":40,"kartRadius":14,"vertices":[[502,-1554,212],[683,-1528,140],[804,-1082,146],[834,-536,85],[919,-359,85],[833,-43,202],[951,146,287],[950,253,106],[714,403,85],[108,1501,600],[-118,1839,160],[-311,1737,85],[-419,1536,469],[-754,1124,94],[-933,1221,85],[-1043,1020,566],[-1068,913,192],[-460,120,229],[-376,91,143],[-74,126,85],[111,95,600],[336,-176,257],[463,-129,127],[507,203,85],[682,-93,534],[653,-288,85],[-275,-1130,364],[-414,-1172,85],[-559,-911,224],[-613,-811,110],[-733,-973,85],[-530,-1354,258],[-301,-1482,85]],"start":32} },
-  { id: 'gp-monaco', name: 'Monaco', blurb: 'En ville : étroit, lent et sans droit à l’erreur', gp: true, medals: { bronze: 37.3, silver: 32.7, gold: 31.3 },
-    spec: {"halfWidth":48,"runoff":32,"kartRadius":14,"vertices":[[916,-1481,108],[1075,-1469,92],[1154,-1091,191],[1245,-1246,125],[1184,-1424,126],[1540,-1603,169],[1409,-1203,481],[1344,-789,600],[1035,-365,479],[453,-106,212],[27,-5,419],[-861,188,85],[-957,329,85],[-996,647,109],[-874,744,150],[-795,1172,227],[-877,1290,600],[-787,1497,564],[-461,1784,85],[-570,1817,133],[-769,1874,90],[-986,1466,293],[-1099,1070,600],[-1154,615,600],[-1130,356,381],[-1049,67,85],[-456,-71,386],[-10,-163,147],[556,-341,89],[751,-437,196],[696,-710,212],[492,-885,91]],"start":31} },
-  { id: 'gp-montreal', name: 'Montréal', blurb: 'Longues droites, freinages et chicanes', gp: true, medals: { bronze: 38.1, silver: 33.4, gold: 32 },
+  { id: 'gp-monaco-v2', name: 'Monaco', blurb: 'En ville : étroit, lent et sans droit à l’erreur', gp: true, medals: { bronze: 34.5, silver: 30.4, gold: 29.4 },
+    spec: {"halfWidth":48,"runoff":32,"kartRadius":14,"vertices":[[916,-1481,108],[1075,-1469,98],[1154,-1092,190],[1245,-1246,125],[1184,-1424,126],[1545,-1603,163],[1420,-1250,600],[1335,-773,600,54],[1028,-362,447,54],[453,-106,545],[27,-5,419],[-861,188,134],[-963,335,173],[-989,635,122],[-890,673,197],[-790,1195,511],[-892,1298,389],[-752,1529,392],[-461,1784,439],[-570,1817,133],[-758,1875,87],[-1029,1435,285,56],[-1185,402,385,56],[-1095,72,104],[-520,-56,506],[-10,-163,85],[568,-346,85],[746,-447,193],[696,-710,171],[492,-885,91]],"start":21} },
+  { id: 'gp-montreal', name: 'Montréal', blurb: 'Longues droites, freinages et chicanes', gp: true, medals: { bronze: 34.5, silver: 30.6, gold: 29.6 },
     spec: {"halfWidth":48,"runoff":32,"kartRadius":14,"vertices":[[791,1292,85],[825,1530,600],[775,2013,118],[1033,2085,131],[818,2243,302],[416,2053,442],[84,1762,104],[120,1580,85],[-112,1303,129],[-305,1158,203],[-344,989,85],[-348,481,85],[-635,498,163],[-710,196,170],[-741,-199,600],[-716,-717,600],[-570,-1285,102],[-404,-1306,167],[-333,-1466,438],[-187,-2108,600],[-186,-2550,106],[-247,-2826,600],[-314,-3096,85],[-38,-2739,600],[-18,-2425,85],[254,-1705,85],[636,109,85],[562,230,99]],"start":27} }
 ];
 const CIRCUIT = CIRCUITS[0].spec;   // compatibilité: circuit n°1
@@ -494,7 +494,7 @@ function generateCircuit(seed, difficulty) {
 
 /* ---------- Trajectoire idéale (temps minimal) + pilote IA ---------- */
 const LINE_MARGIN = 7;
-const LINE_GRIP = 1.8, LINE_STEER = 1.1;   // calibrés sur la vraie physique: le pilote qui suit cette ligne boucle ~1 % sous les meilleurs temps humains   // marge (px) entre le kart et le bord de la piste
+const LINE_GRIP = 2.4, LINE_STEER = 1.3;   // ce que le kart tient réellement en virage (mesuré sur 8 circuits et 75 aléatoires, sans toucher les murs)   // marge (px) entre le kart et le bord de la piste
 // profil de vitesse le long d'une trajectoire fermée: limite d'adhérence/direction, puis accélération et freinage possibles
 function speedProfile(X, Y) {
   const n = X.length, v = new Float64Array(n), seg = new Float64Array(n), vl = new Float64Array(n), m = 2;
@@ -607,7 +607,7 @@ function aiStep(ai, dt) {
   const tx = line.pts[ti][0] + line.nx[ti] * ai.dev * (1 - Math.abs(dv) * 0.3), ty = line.pts[ti][1] + line.ny[ti] * ai.dev * (1 - Math.abs(dv) * 0.3);
   let err = Math.atan2(ty - k.y, tx - k.x) - k.angle; err = Math.atan2(Math.sin(err), Math.cos(err));
   // vitesse visée: la plus basse du profil sur la distance de freinage devant
-  let vt = 1e9; const ahead = Math.round((0.5 * sp * sp / (CFG.brake * 0.8) + 30) / ds);
+  let vt = 1e9; const ahead = Math.round((0.5 * sp * sp / CFG.brake + 12) / ds);
   for (let j = 0; j <= Math.min(ahead, n); j += 2) { const vj = line.v[(q.index + j) % n]; if (vj < vt) vt = vj; }
   vt *= ai.skill;
   const inp = ai.input; inp.left = err < -0.03; inp.right = err > 0.03;
@@ -708,7 +708,7 @@ if (typeof document !== 'undefined') {
   loadRecords();
 
   // --- réglages (fantôme, ligne idéale, adversaires) ---
-  const SET_KEY = 'kart-settings-v1', LEVELS = [{ name: 'FACILE', skill: 0.76 }, { name: 'NORMAL', skill: 0.86 }, { name: 'EXPERT', skill: 0.93 }];
+  const SET_KEY = 'kart-settings-v1', LEVELS = [{ name: 'FACILE', skill: 0.73 }, { name: 'NORMAL', skill: 0.83 }, { name: 'EXPERT', skill: 0.95 }];
   const settings = { ghost: true, line: false, opp: 0, lvl: 1 };
   try { const o = JSON.parse(localStorage.getItem(SET_KEY) || '{}'); if (o && typeof o === 'object') { settings.ghost = o.ghost !== false; settings.line = o.line === true; settings.opp = [0, 1, 2, 3].includes(o.opp) ? o.opp : 0; settings.lvl = [0, 1, 2].includes(o.lvl) ? o.lvl : 1; } } catch (e) {}
   const saveSettings = () => { try { localStorage.setItem(SET_KEY, JSON.stringify(settings)); } catch (e) {} };
@@ -1347,7 +1347,7 @@ if (typeof document !== 'undefined') {
   }
   const fsOK = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
   function goFullscreen() { try { const el = document.documentElement, f = el.requestFullscreen || el.webkitRequestFullscreen; const r = f.call(el); const lock = () => { try { screen.orientation.lock('landscape').catch(() => {}); } catch (e) {} }; if (r && r.then) r.then(lock, () => {}); else lock(); } catch (e) {} }
-  const APP_VERSION = '1.3';
+  const APP_VERSION = '1.4';
   function drawVersion() {
     const small = innerHeight < 520;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.textAlign = 'left'; ctx.font = `italic 700 ${small ? 11 : 14}px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)';
