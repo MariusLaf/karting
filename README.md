@@ -6,7 +6,7 @@ Jeu de kart vu de dessus, dans le navigateur (ordinateur et mobile) : circuits �
 Ouvrir `index.html`, ou la page publiée sur GitHub Pages.
 
 ## Grands Prix
-Spielberg, Monza et Silverstone, en versions simplifiées (bouton **GRANDS PRIX** de l'accueil). Tracés dérivés de [bacinger/f1-circuits](https://github.com/bacinger/f1-circuits), licence MIT : `circuits.LICENSE`.
+Spielberg, Monza, Silverstone, Monaco et Montréal, en versions simplifiées (bouton **GRANDS PRIX** de l'accueil). Tracés dérivés de [bacinger/f1-circuits](https://github.com/bacinger/f1-circuits), licence MIT : `circuits.LICENSE`.
 
 ## Installer sur Android
 Ouvrir le jeu publié dans Chrome, menu **⋮**, puis **Installer l'application** (ou **Ajouter à l'écran d'accueil → Installer**). Le solo fonctionne ensuite sans connexion.

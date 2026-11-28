@@ -167,10 +167,14 @@ const CIRCUITS = [
 const GP_CIRCUITS = [
   { id: 'gp-spielberg', name: 'Spielberg', blurb: 'Court et rapide, en montagnes russes', gp: true, medals: { bronze: 31.5, silver: 27.0, gold: 24.8 },
     spec: {"halfWidth":58,"runoff":40,"kartRadius":14,"vertices":[[-153,926,137],[-435,526,600],[-609,235,455],[-789,-156,600],[-915,-313,128],[-1339,-682,85],[-806,-658,85],[-48,-532,89],[343,-515,271],[428,-450,161],[270,-235,311],[4,-209,362],[-347,-266,111],[-483,-220,167],[-517,-70,189],[-328,259,85],[-164,330,132],[-3,128,311],[181,64,332],[1073,45,117],[1192,60,91],[1324,479,85],[1093,579,244]],"start":22} },
-  { id: 'gp-monza', name: 'Monza', blurb: 'Très longues droites et chicanes', gp: true, medals: { bronze: 37.4, silver: 32.0, gold: 29.4 },
+  { id: 'gp-monza', name: 'Monza', blurb: 'Très longues droites et chicanes', gp: true, medals: { bronze: 34.0, silver: 29.5, gold: 28.4 },
     spec: {"halfWidth":58,"runoff":40,"kartRadius":14,"vertices":[[-782,920,215],[-684,-212,175],[-593,-268,120],[-660,-499,367],[-638,-819,114],[-610,-955,160],[-499,-1153,156],[-235,-1305,85],[-36,-1349,471],[693,-1397,149],[732,-1467,148],[1276,-1632,285],[1367,-1658,204],[1450,-1563,123],[1496,-1086,185],[1485,-1027,123],[893,-705,434],[764,-608,600],[-93,139,85],[-99,338,136],[-238,492,199],[-419,2250,209],[-444,2338,147],[-561,2403,242],[-771,2328,334],[-848,2083,396],[-865,1669,328]],"start":26} },
-  { id: 'gp-silverstone', name: 'Silverstone', blurb: 'Grandes courbes enchaînées', gp: true, medals: { bronze: 44.3, silver: 37.9, gold: 34.8 },
-    spec: {"halfWidth":58,"runoff":40,"kartRadius":14,"vertices":[[502,-1554,212],[683,-1528,140],[804,-1082,146],[834,-536,85],[919,-359,85],[833,-43,202],[951,146,287],[950,253,106],[714,403,85],[108,1501,600],[-118,1839,160],[-311,1737,85],[-419,1536,469],[-754,1124,94],[-933,1221,85],[-1043,1020,566],[-1068,913,192],[-460,120,229],[-376,91,143],[-74,126,85],[111,95,600],[336,-176,257],[463,-129,127],[507,203,85],[682,-93,534],[653,-288,85],[-275,-1130,364],[-414,-1172,85],[-559,-911,224],[-613,-811,110],[-733,-973,85],[-530,-1354,258],[-301,-1482,85]],"start":32} }
+  { id: 'gp-silverstone', name: 'Silverstone', blurb: 'Grandes courbes enchaînées', gp: true, medals: { bronze: 38.0, silver: 32.9, gold: 31.6 },
+    spec: {"halfWidth":58,"runoff":40,"kartRadius":14,"vertices":[[502,-1554,212],[683,-1528,140],[804,-1082,146],[834,-536,85],[919,-359,85],[833,-43,202],[951,146,287],[950,253,106],[714,403,85],[108,1501,600],[-118,1839,160],[-311,1737,85],[-419,1536,469],[-754,1124,94],[-933,1221,85],[-1043,1020,566],[-1068,913,192],[-460,120,229],[-376,91,143],[-74,126,85],[111,95,600],[336,-176,257],[463,-129,127],[507,203,85],[682,-93,534],[653,-288,85],[-275,-1130,364],[-414,-1172,85],[-559,-911,224],[-613,-811,110],[-733,-973,85],[-530,-1354,258],[-301,-1482,85]],"start":32} },
+  { id: 'gp-monaco', name: 'Monaco', blurb: 'En ville : étroit, lent et sans droit à l’erreur', gp: true, medals: { bronze: 37.3, silver: 32.7, gold: 31.3 },
+    spec: {"halfWidth":48,"runoff":32,"kartRadius":14,"vertices":[[916,-1481,108],[1075,-1469,92],[1154,-1091,191],[1245,-1246,125],[1184,-1424,126],[1540,-1603,169],[1409,-1203,481],[1344,-789,600],[1035,-365,479],[453,-106,212],[27,-5,419],[-861,188,85],[-957,329,85],[-996,647,109],[-874,744,150],[-795,1172,227],[-877,1290,600],[-787,1497,564],[-461,1784,85],[-570,1817,133],[-769,1874,90],[-986,1466,293],[-1099,1070,600],[-1154,615,600],[-1130,356,381],[-1049,67,85],[-456,-71,386],[-10,-163,147],[556,-341,89],[751,-437,196],[696,-710,212],[492,-885,91]],"start":31} },
+  { id: 'gp-montreal', name: 'Montréal', blurb: 'Longues droites, freinages et chicanes', gp: true, medals: { bronze: 38.1, silver: 33.4, gold: 32 },
+    spec: {"halfWidth":48,"runoff":32,"kartRadius":14,"vertices":[[791,1292,85],[825,1530,600],[775,2013,118],[1033,2085,131],[818,2243,302],[416,2053,442],[84,1762,104],[120,1580,85],[-112,1303,129],[-305,1158,203],[-344,989,85],[-348,481,85],[-635,498,163],[-710,196,170],[-741,-199,600],[-716,-717,600],[-570,-1285,102],[-404,-1306,167],[-333,-1466,438],[-187,-2108,600],[-186,-2550,106],[-247,-2826,600],[-314,-3096,85],[-38,-2739,600],[-18,-2425,85],[254,-1705,85],[636,109,85],[562,230,99]],"start":27} }
 ];
 const CIRCUIT = CIRCUITS[0].spec;   // compatibilité: circuit n°1
 
@@ -207,8 +211,8 @@ function buildCircuit(spec, ds) {
     const bis = unit(d1[0] + d2[0], d1[1] + d2[1]), k = g.straight ? 0 : R / Math.sin(theta / 2);
     const c = [v[0] + bis[0] * k, v[1] + bis[1] * k];
     const p = V[(i - 1 + n) % n], q = V[(i + 1) % n], cross = (v[0] - p[0]) * (q[1] - v[1]) - (v[1] - p[1]) * (q[0] - v[0]);
-    const sweep = Math.PI - theta;
-    return { T1, T2, c, R, want: g.want, dir: cross > 0 ? 1 : -1, a0: Math.atan2(T1[1] - c[1], T1[0] - c[0]), sweep, t, arcLen: R * sweep, vertex: i };
+    const sweep = g.straight ? 0 : Math.PI - theta;   // sommet quasi aligné : pas d'arc (sinon le tracé ferait un bond d'un rayon)
+    return { flat: g.straight, T1, T2, c, R, want: g.want, dir: cross > 0 ? 1 : -1, a0: Math.atan2(T1[1] - c[1], T1[0] - c[0]), sweep, t, arcLen: R * sweep, vertex: i };
   });
   // suite: ligne après V0, arc V1, ligne après V1, arc V2, ... , arc V0
   const seq = []; let L = 0;
@@ -222,6 +226,7 @@ function buildCircuit(spec, ds) {
     for (const g of seq) if (s <= g.s0 + g.len) {
       const t = g.len ? (s - g.s0) / g.len : 0;
       if (g.type === 'line') return [g.a[0] + (g.b[0] - g.a[0]) * t, g.a[1] + (g.b[1] - g.a[1]) * t];
+      if (g.f.flat) return g.f.T1.slice();
       const ang = g.f.a0 + g.f.dir * g.f.sweep * t;
       return [g.f.c[0] + Math.cos(ang) * g.f.R, g.f.c[1] + Math.sin(ang) * g.f.R];
     }
@@ -298,30 +303,38 @@ function cornerAt(circ, index) {
   return null;
 }
 
-// piles de pneus: 3 rangées derrière le mur, côté extérieur des virages (+ un peu de prolongement sur les lignes droites)
+// piles de pneus: 3 rangées derrière le mur, côté extérieur des virages (+ un peu de prolongement sur les lignes droites).
+// Chaque rangée suit le bord de la piste d'un seul tenant (deux virages voisins ne se superposent pas).
 function buildTires(circ) {
-  const s = circ.spec, out = [], sp = 19, ext = 80, NP = circ.N;
-  circ.corners.forEach(c => {
-    let mw = 0; for (let i = c.i0 - 10; i <= c.i1 + 10; i++) mw = Math.max(mw, circ.hw[((i % NP) + NP) % NP]);   // largeur max autour du virage
-    const base = mw + s.runoff + 12;
-    for (let row = 0; row < 3; row++) {
-      const Rt = c.R + base + row * 20, step = sp / Rt;
-      const nA = Math.ceil(c.sweep / step);
-      for (let i = 0; i <= nA; i++) {
-        const a = c.a0 + c.dir * Math.min(c.sweep, i * step);
-        out.push([c.c[0] + Math.cos(a) * Rt, c.c[1] + Math.sin(a) * Rt]);
-      }
-      const off = base + row * 20;
-      const uIn = [Math.cos(c.a0), Math.sin(c.a0)], tIn = [c.dir * -Math.sin(c.a0), c.dir * Math.cos(c.a0)];
-      const aE = c.a0 + c.dir * c.sweep, uOut = [Math.cos(aE), Math.sin(aE)], tOut = [c.dir * -Math.sin(aE), c.dir * Math.cos(aE)];
-      for (let d = sp; d <= ext; d += sp) {
-        out.push([c.c[0] + uIn[0] * (c.R + off) - tIn[0] * d, c.c[1] + uIn[1] * (c.R + off) - tIn[1] * d]);
-        out.push([c.c[0] + uOut[0] * (c.R + off) + tOut[0] * d, c.c[1] + uOut[1] * (c.R + off) + tOut[1] * d]);
-      }
+  const s = circ.spec, P = circ.poly, N = circ.N, sp = 19, D = 18, ext = Math.round(80 / circ.ds), mod = i => ((i % N) + N) % N;
+  const need = { '1': new Array(N).fill(false), '-1': new Array(N).fill(false) };
+  circ.corners.forEach(c => { for (let i = c.i0 - ext; i <= c.i1 + ext; i++) need[-c.dir][mod(i)] = true; });
+  const kept = [], cells = new Map();
+  const place = (x, y) => {   // derrière le mur de TOUTE partie du circuit, et sans toucher un autre pneu
+    const q = distToTrack(P, x, y); if (q.dist < circ.hwAt(q) + s.runoff + 9) return;
+    const cx = Math.floor(x / D), cy = Math.floor(y / D);
+    for (let i = cx - 1; i <= cx + 1; i++) for (let j = cy - 1; j <= cy + 1; j++) for (const o of cells.get(i + ',' + j) || []) if (Math.hypot(o[0] - x, o[1] - y) < D) return;
+    const key = cx + ',' + cy; if (!cells.has(key)) cells.set(key, []); const t = [x, y]; cells.get(key).push(t); kept.push(t);
+  };
+  for (let row = 0; row < 3; row++) for (const side of [1, -1]) {
+    const mask = need[side], off = i => {
+      const a = P[mod(i - 1)], b = P[mod(i + 1)], tx = b[0] - a[0], ty = b[1] - a[1], l = Math.hypot(tx, ty) || 1, o = circ.hw[mod(i)] + s.runoff + 12 + row * 20;
+      return [P[mod(i)][0] - ty / l * side * o, P[mod(i)][1] + tx / l * side * o];
+    };
+    const start = Math.max(0, mask.indexOf(false));   // on commence hors d'une zone, pour ne pas la couper en deux
+    let prev = null, run = 0;
+    for (let k = 0; k <= N; k++) {
+      const i = mod(start + k);
+      if (!mask[i]) { prev = null; continue; }
+      const p = off(i);
+      if (!prev) { place(p[0], p[1]); prev = p; run = 0; continue; }
+      const len = Math.hypot(p[0] - prev[0], p[1] - prev[1]);
+      let d = sp - run;
+      for (; d <= len; d += sp) place(prev[0] + (p[0] - prev[0]) * d / len, prev[1] + (p[1] - prev[1]) * d / len);
+      run = len - (d - sp); prev = p;
     }
-  });
-  // une pile ne doit jamais empiéter sur une autre partie du circuit (ex.: chicane où l'extérieur d'un virage est l'intérieur du suivant)
-  return out.filter(t => { const q = distToTrack(circ.poly, t[0], t[1]); return q.dist >= circ.hwAt(q) + s.runoff + 9; });
+  }
+  return kept;
 }
 
 /* ---------- Chrono: tours, points de contrôle, meilleur tour ---------- */
@@ -1334,7 +1347,7 @@ if (typeof document !== 'undefined') {
   }
   const fsOK = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
   function goFullscreen() { try { const el = document.documentElement, f = el.requestFullscreen || el.webkitRequestFullscreen; const r = f.call(el); const lock = () => { try { screen.orientation.lock('landscape').catch(() => {}); } catch (e) {} }; if (r && r.then) r.then(lock, () => {}); else lock(); } catch (e) {} }
-  const APP_VERSION = '1.2';
+  const APP_VERSION = '1.3';
   function drawVersion() {
     const small = innerHeight < 520;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.textAlign = 'left'; ctx.font = `italic 700 ${small ? 11 : 14}px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)';
@@ -1657,23 +1670,23 @@ if (typeof document !== 'undefined') {
   }
   function drawGP() {
     const s = DPR, W2 = innerWidth, H2 = innerHeight; bgFill(W2, H2, s);
-    const DW = 1000, DH = 520, k = Math.min(W2 / DW, H2 / DH, 1.4), ox = (W2 - DW * k) / 2, oy = (H2 - DH * k) / 2;
+    const DW = 1130, DH = 520, k = Math.min(W2 / DW, H2 / DH, 1.4), ox = (W2 - DW * k) / 2, oy = (H2 - DH * k) / 2;
     ctx.setTransform(s * k, 0, 0, s * k, s * ox, s * oy); gpRects.length = 0;
     const zone = (x, y, w, h, act) => gpRects.push({ x: ox + x * k, y: oy + y * k, w: w * k, h: h * k, act });
     const box = (x, y, w, h, label, act) => { ctx.fillStyle = 'rgba(255,255,255,.13)'; ctx.beginPath(); ctx.roundRect(x, y, w, h, 9); ctx.fill(); ctx.fillStyle = '#fff'; ctx.font = `italic 800 18px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText(label, x + w / 2, y + h / 2 + 6); zone(x, y, w, h, act); };
     ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 54px ${FONT}`; ctx.fillText('GRANDS PRIX', DW / 2, 70);
     box(24, 28, 130, 40, '← RETOUR', () => { mode = 'menu'; });
     box(DW - 264, 28, 240, 40, 'ADVERSAIRES : ' + (settings.opp || 'AUCUN'), cycleOpp);
-    const cw = 300, gap = 20, x0 = (DW - GP_CIRCUITS.length * cw - (GP_CIRCUITS.length - 1) * gap) / 2;
+    const cw = 210, gap = 14, x0 = (DW - GP_CIRCUITS.length * cw - (GP_CIRCUITS.length - 1) * gap) / 2;
     GP_CIRCUITS.forEach((def, i) => {
       const x = x0 + i * (cw + gap), y = 100, best = records[def.id] ? records[def.id].best : null;
       ctx.fillStyle = 'rgba(12,26,44,.9)'; ctx.beginPath(); ctx.roundRect(x, y, cw, 380, 16); ctx.fill();
       if (i === gpSel) { ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 4; ctx.stroke(); }
-      thumb(levelPoly(def.spec), x + 20, y + 20, cw - 40, 170);
-      ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 34px ${FONT}`; ctx.fillText(def.name.toUpperCase(), x + 20, y + 232, cw - 40);
-      ctx.fillStyle = 'rgba(255,255,255,.65)'; ctx.font = `italic 700 16px ${FONT}`; ctx.fillText(def.blurb, x + 20, y + 258, cw - 40);
-      drawMedals(x + 20, y + 280, cw - 40, def, best);
-      ctx.textAlign = 'left'; ctx.fillStyle = best ? '#ffd23f' : 'rgba(255,255,255,.4)'; ctx.font = `italic 800 19px ${FONT}`; ctx.fillText(best ? 'RECORD ' + fmtTime(best) : 'AUCUN RECORD', x + 20, y + 362);
+      thumb(levelPoly(def.spec), x + 14, y + 20, cw - 28, 170);
+      ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 28px ${FONT}`; ctx.fillText(def.name.toUpperCase(), x + 14, y + 230, cw - 28);
+      ctx.fillStyle = 'rgba(255,255,255,.65)'; ctx.font = `italic 700 14px ${FONT}`; wrapText(def.blurb, cw - 28).slice(0, 2).forEach((line, n) => ctx.fillText(line, x + 14, y + 252 + n * 16));
+      drawMedals(x + 8, y + 290, cw - 16, def, best);
+      ctx.textAlign = 'left'; ctx.fillStyle = best ? '#ffd23f' : 'rgba(255,255,255,.4)'; ctx.font = `italic 800 19px ${FONT}`; ctx.fillText(best ? 'RECORD ' + fmtTime(best) : 'AUCUN RECORD', x + 14, y + 364, cw - 28);
       zone(x, y, cw, 380, () => gpPlay(i));
     });
     ctx.textAlign = 'left';
