@@ -17,6 +17,7 @@
 <body>
 <canvas id="c"></canvas>
 <script src="peerjs.min.js"></script>
+<script src="turn.js"></script>
 <script>
 /* ===================== CŒUR DU JEU (testé sous node) ===================== */
 // BEGIN_PHYSICS
@@ -1953,7 +1954,8 @@ if (typeof document !== 'undefined') {
       stop(S, true);
       return new Promise((resolve, reject) => {
         let peer;
-        try { peer = create ? new Peer(PREFIX + code) : new Peer(); } catch (e) { reject(fail('unsupported')); return; }
+        const ice = Array.isArray(window.KART_ICE) && window.KART_ICE.length ? { config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, ...window.KART_ICE.flat()] } } : {};   // relais de turn.js
+        try { peer = create ? new Peer(PREFIX + code, ice) : new Peer(undefined, ice); } catch (e) { reject(fail('unsupported')); return; }
         const s = S = { peer, host: create, up: null, guests: new Map(), states: new Map(), mine: null, seen: performance.now(), resolve, reject, dead: false };
         s.timer = setTimeout(() => abort(s, 'timeout'), JOIN_MS);
         peer.on('open', () => { if (s.dead) return; if (s.host) { if (s.reject) ready(s); } else if (!s.up) connectUp(s, code, pid); });
