@@ -606,6 +606,10 @@ function aiStep(ai, dt) {
 // entre deux états connus. Le retard s'adapte à l'irrégularité du réseau (70 à 300 ms).
 function netAdd(buf, s, now) {
   const q = buf.q || (buf.q = []), last = q[q.length - 1];
+  if (!(s.ts > 0)) {                                             // ancienne version du jeu : pas d'horodatage
+    if (last && s.x === last.x && s.y === last.y && s.a === last.a) return false;
+    s = Object.assign({}, s, { ts: now });
+  }
   if (last && !(s.ts > last.ts)) return false;                   // même état déjà reçu (ou plus ancien)
   const d = now - s.ts;                                          // décalage d'horloge + temps de trajet
   if (buf.off === undefined) { buf.off = d; buf.jit = 40; buf.delay = 110; }
@@ -1122,7 +1126,7 @@ if (typeof document !== 'undefined') {
   }
 
   function draw() {
-    if (mode === 'menu') { drawMenu(); return; }
+    if (mode === 'menu') { drawMenu(); drawVersion(); return; }
     if (mode === 'lobby') { drawLobby(); return; }
     if (mode === 'custom') { drawCustom(); return; }
     if (mode === 'edit') { drawEditor(); return; }
@@ -1316,6 +1320,12 @@ if (typeof document !== 'undefined') {
   }
   const fsOK = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
   function goFullscreen() { try { const el = document.documentElement, f = el.requestFullscreen || el.webkitRequestFullscreen; const r = f.call(el); const lock = () => { try { screen.orientation.lock('landscape').catch(() => {}); } catch (e) {} }; if (r && r.then) r.then(lock, () => {}); else lock(); } catch (e) {} }
+  const APP_VERSION = '1.1';
+  function drawVersion() {
+    const small = innerHeight < 520;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.textAlign = 'left'; ctx.font = `italic 700 ${small ? 11 : 14}px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)';
+    ctx.fillText('VERSION ' + APP_VERSION, 10, innerHeight - (small ? 5 : 8));
+  }
   function drawMenu() {
     const s = DPR, W2 = innerWidth, H2 = innerHeight, cp = H2 < 520, DW = cp ? 900 : 1000, DH = cp ? 460 : 668;
     const sc = Math.min(W2 / DW, H2 / DH, 1.4), ox = (W2 - DW * sc) / 2, oy = (H2 - DH * sc) / 2;
@@ -2065,6 +2075,7 @@ if (typeof document !== 'undefined') {
   const PUBLIC_CODES = ['PUB1', 'PUB2', 'PUB3', 'PUB4', 'PUB5', 'PUB6'], VIS_KEY = 'kart-visible-v1';
   try { MP.visible = localStorage.getItem(VIS_KEY) !== '0'; } catch (e) {}
   function toggleVisible() { MP.visible = !MP.visible; try { localStorage.setItem(VIS_KEY, MP.visible ? '1' : '0'); } catch (e) {} }
+  function mpRescan() { if (MP.scanStop) { MP.scanStop(); MP.scanStop = null; } MP.rooms = []; MP.scanned = false; MP.scanFail = false; MP.scanAt = 0; }
   function mpScanTick() {
     if (!(mode === 'lobby' && MP.avail && !MP.joined && !MP.busy)) { if (MP.scanStop) { MP.scanStop(); MP.scanStop = null; } MP.scanAt = 0; return; }
     if (MP.scanStop || performance.now() < MP.scanAt) return;
@@ -2111,9 +2122,10 @@ if (typeof document !== 'undefined') {
     mpMsg(mpFail(code), '#ff7a6b', 6000);
   }
   // Tout ce qui vient d'un autre joueur est vérifié ici : avec les salles visibles, n'importe qui peut envoyer n'importe quoi.
+  const VERSION = 2;   // à augmenter quand les messages entre joueurs changent
   function cleanState(s) {
     const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : 0), str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
-    return { pid: str(s.pid, 12), rc: str(s.rc, 4), nm: str(s.nm, 12) || 'PILOTE', tn: str(s.tn, 24), h: s.h ? 1 : 0,
+    return { v: num(s.v), pid: str(s.pid, 12), rc: str(s.rc, 4), nm: str(s.nm, 12) || 'PILOTE', tn: str(s.tn, 24), h: s.h ? 1 : 0,
       c: Number.isInteger(s.c) && s.c >= -1 && s.c < CIRCUITS.length ? s.c : 0, go: num(s.go), rs: Array.isArray(s.rs) ? s.rs.filter(x => typeof x === 'string').slice(0, 6) : null,
       rid: num(s.rid), ir: s.ir ? 1 : 0, ts: num(s.ts), x: num(s.x), y: num(s.y), a: num(s.a), vx: num(s.vx), vy: num(s.vy), st: num(s.st), pr: num(s.pr), fin: num(s.fin) > 0 ? s.fin : null };
   }
@@ -2133,7 +2145,7 @@ if (typeof document !== 'undefined') {
   addEventListener('pagehide', () => { if (MP.joined || MP.busy) mpLeaveRoom(); });
   function mpState() {
     const ir = !!(race && race.mp), m = ir ? race.me : null;
-    return { pid: MP.pid, ts: Math.round(performance.now()), nm: myName(), rc: MP.code, h: MP.host ? 1 : 0, c: mpTrackId(), tn: mpCustomName(), go: MP.go, rs: MP.go ? MP.rs : null, rid: ir ? race.rid : 0, ir: ir ? 1 : 0, x: ir ? Math.round(kart.x * 10) / 10 : 0, y: ir ? Math.round(kart.y * 10) / 10 : 0, a: ir ? Math.round(kart.angle * 1000) / 1000 : 0, vx: ir ? Math.round(kart.vx) : 0, vy: ir ? Math.round(kart.vy) : 0, st: ir ? Math.round((kart.steer || 0) * 100) / 100 : 0, pr: ir ? Math.round(m.prog) : 0, fin: ir && m.fin !== null ? Math.round(m.fin * 1000) / 1000 : null };
+    return { v: VERSION, pid: MP.pid, ts: Math.round(performance.now()), nm: myName(), rc: MP.code, h: MP.host ? 1 : 0, c: mpTrackId(), tn: mpCustomName(), go: MP.go, rs: MP.go ? MP.rs : null, rid: ir ? race.rid : 0, ir: ir ? 1 : 0, x: ir ? Math.round(kart.x * 10) / 10 : 0, y: ir ? Math.round(kart.y * 10) / 10 : 0, a: ir ? Math.round(kart.angle * 1000) / 1000 : 0, vx: ir ? Math.round(kart.vx) : 0, vy: ir ? Math.round(kart.vy) : 0, st: ir ? Math.round((kart.steer || 0) * 100) / 100 : 0, pr: ir ? Math.round(m.prog) : 0, fin: ir && m.fin !== null ? Math.round(m.fin * 1000) / 1000 : null };
   }
   function mpSend() { if (MP.joined) net.send(mpState()); }
   setInterval(() => { if (MP.joined) mpSend(); }, 66);
@@ -2235,7 +2247,8 @@ if (typeof document !== 'undefined') {
       btn(X + 60 + 164, Y + 298, 236, 46, 'REJOINDRE', () => mpJoin(codeIn.value), { size: 22 });
       const lx = X + 520, lw = pw - 540;
       ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.fillRect(lx - 14, Y + 24, 2, ph - 70);
-      ctx.textAlign = 'center'; ctx.font = `italic 800 24px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText('SALLES OUVERTES', lx + lw / 2, Y + 50);
+      ctx.textAlign = 'center'; ctx.font = `italic 800 24px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText('SALLES OUVERTES', lx + lw / 2 - 24, Y + 50);
+      btn(lx + lw - 52, Y + 22, 52, 38, '↻', mpRescan, { size: 24 });
       MP.rooms.slice(0, 6).forEach((r, i) => {
         const y = Y + 68 + i * 54, full = r.n >= 6, def = CIRCUITS[r.c] || CIRCUITS[0];
         ctx.fillStyle = full ? 'rgba(255,255,255,.05)' : 'rgba(255,255,255,.12)'; ctx.beginPath(); ctx.roundRect(lx, y, lw, 48, 10); ctx.fill();
@@ -2256,10 +2269,12 @@ if (typeof document !== 'undefined') {
       if (MP.host) { btn(X + 40, Y + 168, 52, 44, '◀', () => lobbyCircuit(-1), { size: 22 }); btn(X + pw - 92, Y + 168, 52, 44, '▶', () => lobbyCircuit(1), { size: 22 }); }
       ctx.textAlign = 'center'; ctx.font = `italic 800 24px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(MP.circ >= 0 && MP.circ < CIRCUITS.length ? 'CIRCUIT ' + (MP.circ + 1) + ' · ' + CIRCUITS[MP.circ].name.toUpperCase() : (MP.host ? 'MON CIRCUIT · ' : 'PERSO · ') + mpCustomName().toUpperCase(), X + pw / 2, Y + 197, MP.host ? pw - 200 : pw - 60);
       // même ordre (et mêmes couleurs) que la grille : par pid
-      const pl = [{ pid: MP.pid, nm: myName(), me: true, h: MP.host }, ...[...MP.peers.values()].map(p => ({ pid: p.st.pid, nm: String(p.st.nm).slice(0, 12), h: p.st.h, away: !mpFree(p.st) }))].sort((a, b) => (a.pid < b.pid ? -1 : 1)).slice(0, 6);
+      const pl = [{ pid: MP.pid, nm: myName(), me: true, h: MP.host }, ...[...MP.peers.values()].map(p => ({ pid: p.st.pid, nm: String(p.st.nm).slice(0, 12), h: p.st.h, away: !mpFree(p.st), old: p.st.v < VERSION }))].sort((a, b) => (a.pid < b.pid ? -1 : 1)).slice(0, 6);
       ctx.textAlign = 'left'; ctx.font = `italic 700 20px ${FONT}`;
-      pl.forEach((p, i) => { const col = i % 2, row = Math.floor(i / 2), px = X + 40 + col * 230, py = Y + 244 + row * 30; ctx.fillStyle = MP_LOOKS[i % 6].stripe; ctx.beginPath(); ctx.arc(px, py - 6, 7, 0, 7); ctx.fill(); ctx.fillStyle = p.away ? 'rgba(255,255,255,.5)' : '#fff'; ctx.fillText(p.nm + (p.me ? ' (TOI)' : '') + (p.h ? ' ★' : '') + (p.away ? ' · EN PISTE' : ''), px + 14, py, 208); });
+      pl.forEach((p, i) => { const col = i % 2, row = Math.floor(i / 2), px = X + 40 + col * 230, py = Y + 244 + row * 30; ctx.fillStyle = MP_LOOKS[i % 6].stripe; ctx.beginPath(); ctx.arc(px, py - 6, 7, 0, 7); ctx.fill(); ctx.fillStyle = p.away ? 'rgba(255,255,255,.5)' : '#fff'; ctx.fillText(p.nm + (p.me ? ' (TOI)' : '') + (p.h ? ' ★' : '') + (p.old ? ' · À RECHARGER' : p.away ? ' · EN PISTE' : ''), px + 14, py, 208); });
       const away = pl.filter(p => p.away).length;
+      if ([...MP.peers.values()].some(p => p.st.v > VERSION)) mpMsg('NOUVELLE VERSION : RECHARGE LA PAGE', '#ff7a6b', 500);
+      else if (pl.some(p => p.old)) mpMsg('UN PILOTE A UNE ANCIENNE VERSION : QU\'IL RECHARGE LA PAGE', '#ffd23f', 500);
       ctx.textAlign = 'center'; ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.fillText(pl.length < 2 ? 'EN ATTENTE DE JOUEURS…' : away ? away + ' PILOTE' + (away > 1 ? 'S' : '') + ' ENCORE EN PISTE' : pl.length + ' PILOTES · ★ = HÔTE', X + pw / 2, Y + 340);
       if (MP.host) btn(X + 40, Y + 354, pw - 80, 52, pl.length < 2 ? 'ROULER SEUL' : away ? 'DÉPART SANS EUX' : 'DÉPART', lobbyStart, { primary: pl.length > 1, size: 28 });
       else { ctx.textAlign = 'center'; ctx.font = `italic 800 24px ${FONT}`; ctx.fillStyle = '#ffd23f'; ctx.fillText('L\'HÔTE VA DONNER LE DÉPART…', X + pw / 2, Y + 388, pw - 60); }
@@ -2273,7 +2288,7 @@ if (typeof document !== 'undefined') {
   requestAnimationFrame(frame);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});   // installable (Android) et jouable hors connexion
   window.__kart = { customs: () => customs, getEd: () => ed, edOpen, cuOpen, kart, input, get circ() { return circ; }, reset: restartLevel, loadLevel, physicsStep, getMode: () => mode, getLevel: () => level, getMenuSel: () => menuSel, getRecords: () => records, isUnlocked: unlocked,
-    getRace: () => race, getGhost: () => ghost, getLine, settings, getNear: () => near, getMarks: () => marks.length, getTimer: () => tm, getToast: () => toast, MP, mpPeers, mpJoin, mpCreate, mpLeave, lobbyStart, pauseItems, toggleVisible, getDef: () => curDef };
+    getRace: () => race, getGhost: () => ghost, getLine, settings, getNear: () => near, getMarks: () => marks.length, getTimer: () => tm, getToast: () => toast, MP, mpPeers, mpJoin, mpCreate, mpLeave, lobbyStart, pauseItems, toggleVisible, mpRescan, getDef: () => curDef };
 }
 </script>
 </body>
