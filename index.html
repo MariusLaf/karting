@@ -176,6 +176,23 @@ const GP_CIRCUITS = [
   { id: 'gp-montreal', name: 'Montréal', blurb: 'Longues droites, freinages et chicanes', gp: true, medals: { bronze: 34.5, silver: 30.6, gold: 29.6 },
     spec: {"halfWidth":48,"runoff":32,"kartRadius":14,"vertices":[[791,1292,85],[825,1530,600],[775,2013,118],[1033,2085,131],[818,2243,302],[416,2053,442],[84,1762,104],[120,1580,85],[-112,1303,129],[-305,1158,203],[-344,989,85],[-348,481,85],[-635,498,163],[-710,196,170],[-741,-199,600],[-716,-717,600],[-570,-1285,102],[-404,-1306,167],[-333,-1466,438],[-187,-2108,600],[-186,-2550,106],[-247,-2826,600],[-314,-3096,85],[-38,-2739,600],[-18,-2425,85],[254,-1705,85],[636,109,85],[562,230,99]],"start":27} }
 ];
+// École de pilotage : des circuits courts, chacun centré sur une difficulté. Médailles d'après le tour de référence (ligne idéale, rythme d'un bon pilote).
+const ECOLE = [
+  { id: 'ec-freinage', name: "Freinage", blurb: "Une longue ligne droite, une épingle", tip: "Freine tard mais droit, avant de tourner : un kart qui freine en virage perd de la vitesse et sort large.", school: true, medals: { bronze: 13.5, silver: 12, gold: 11.2 },
+    spec: {"halfWidth":64,"runoff":50,"kartRadius":14,"vertices":[[-100,0,85],[1900,0,85],[1900,320,85],[-100,320,85]]} },
+  { id: 'ec-epingles', name: "Épingles", blurb: "Des demi-tours enchaînés", tip: "Sors chaque épingle bien en ligne et accélère tôt : la vitesse de sortie se garde sur toute la ligne droite suivante.", school: true, medals: { bronze: 19.8, silver: 17.5, gold: 16.4 },
+    spec: {"halfWidth":62,"runoff":50,"kartRadius":14,"vertices":[[-100,0,130],[1300,0,100],[1300,330,95],[150,330,95],[150,660,95],[1300,660,100],[1300,990,130],[-100,990,130]]} },
+  { id: 'ec-chicanes', name: "Chicanes", blurb: "Un zigzag à passer sans lever le pied", tip: "Prends la chicane tout droit au centre, sans zigzaguer : coupe les bosses plutôt que de les suivre.", school: true, medals: { bronze: 12.5, silver: 11, gold: 10.3 },
+    spec: {"halfWidth":62,"runoff":50,"kartRadius":14,"vertices":[[-100,0,200],[800,0,70],[1000,150,70],[1200,0,70],[1400,150,70],[1600,0,200],[1900,500,200],[1000,520,150],[-100,500,200]]} },
+  { id: 'ec-esses', name: "Enchaînement en S", blurb: "Des virages qui s'enchaînent", tip: "Le premier virage prépare le suivant : sacrifie un peu l'entrée pour sortir à l'extérieur et rester fluide.", school: true, medals: { bronze: 17.6, silver: 15.5, gold: 14.5 },
+    spec: {"halfWidth":66,"runoff":50,"kartRadius":14,"vertices":[[-100,0,160],[900,0,200],[1500,300,200],[1100,700,200],[500,1000,200],[1000,1300,200],[1600,1500,200],[-100,1500,160],[-500,750,250]]} },
+  { id: 'ec-rapide', name: "Grand virage rapide", blurb: "Larges courbes, tout en vitesse", tip: "Ne freine presque pas : garde une trajectoire propre, accélère à la corde et laisse le kart glisser un peu.", school: true, medals: { bronze: 13.8, silver: 12.2, gold: 11.4 },
+    spec: {"halfWidth":78,"runoff":56,"kartRadius":14,"vertices":[[-100,0,420],[1800,0,450],[1800,1000,420],[-100,1000,420]]} },
+  { id: 'ec-etroit', name: "Piste étroite", blurb: "Piste étroite, aucune marge", tip: "Regarde loin devant et lève un instant le pied avant la zone serrée : un mur touché coûte plus qu'un freinage.", school: true, medals: { bronze: 15.6, silver: 13.8, gold: 12.8 },
+    spec: {"halfWidth":46,"runoff":30,"kartRadius":14,"vertices":[[-100,0,130],[1000,0,110],[1000,400,90],[700,400,80],[700,700,80],[1200,700,100],[1200,1100,110],[-100,1100,130]]} },
+  { id: 'ec-apex', name: "Virage qui se referme", blurb: "Un virage qui se resserre", tip: "Reste à l'extérieur à l'entrée, tourne plus tard que tu ne crois : le virage se referme et demande de la place.", school: true, medals: { bronze: 15.9, silver: 14.1, gold: 13.1 },
+    spec: {"halfWidth":64,"runoff":50,"kartRadius":14,"vertices":[[-100,0,200],[1600,0,300],[1700,900,300],[1000,950,160],[900,550,110],[400,550,100],[400,1000,100],[-100,1000,200]]} }
+];
 const CIRCUIT = CIRCUITS[0].spec;   // compatibilité: circuit n°1
 
 /* ---------- Médailles et déblocage ---------- */
@@ -608,6 +625,14 @@ const LINEBRAKES = [
   { nom: "Silverstone", k: "[58,40,32,[[502,-1554,212],[683,-1528,140],[804,-1082,146],[834,-536,85],[919,-359,85],[833,-43,202],[951,146,287],[950,253,106],[714,403,85],[108,1501,600],[-118,1839,160],[-311,1737,85],[-419,1536,469],[-754,1124,94],[-933,1221,85],[-1043,1020,566],[-1068,913,192],[-460,120,229],[-376,91,143],[-74,126,85],[111,95,600],[336,-176,257],[463,-129,127],[507,203,85],[682,-93,534],[653,-288,85],[-275,-1130,364],[-414,-1172,85],[-559,-911,224],[-613,-811,110],[-733,-973,85],[-530,-1354,258],[-301,-1482,85]],0]", n: 1142, zones: [[750,779],[960,983],[1000,1019]] },
   { nom: "Monaco", k: "[48,32,21,[[916,-1481,108],[1075,-1469,98],[1154,-1092,190],[1245,-1246,125],[1184,-1424,126],[1545,-1603,163],[1420,-1250,600],[1335,-773,600,54],[1028,-362,447,54],[453,-106,545],[27,-5,419],[-861,188,134],[-963,335,173],[-989,635,122],[-890,673,197],[-790,1195,511],[-892,1298,389],[-752,1529,392],[-461,1784,439],[-570,1817,133],[-758,1875,87],[-1029,1435,285,56],[-1185,402,385,56],[-1095,72,104],[-520,-56,506],[-10,-163,85],[568,-346,85],[746,-447,193],[696,-710,171],[492,-885,91]],0]", n: 1122, zones: [[310,326],[386,413],[427,445],[845,864],[967,995]] },
   { nom: "Montréal", k: "[48,32,27,[[791,1292,85],[825,1530,600],[775,2013,118],[1033,2085,131],[818,2243,302],[416,2053,442],[84,1762,104],[120,1580,85],[-112,1303,129],[-305,1158,203],[-344,989,85],[-348,481,85],[-635,498,163],[-710,196,170],[-741,-199,600],[-716,-717,600],[-570,-1285,102],[-404,-1306,167],[-333,-1466,438],[-187,-2108,600],[-186,-2550,106],[-247,-2826,600],[-314,-3096,85],[-38,-2739,600],[-18,-2425,85],[254,-1705,85],[636,109,85],[562,230,99]],0]", n: 1166, zones: [[109,147],[747,779]] }
+,
+  { nom: "Freinage", k: "[64,50,-1,[[-100,0,85],[1900,0,85],[1900,320,85],[-100,320,85]],0]", n: 449, zones: [[309,330]] },
+  { nom: "Épingles", k: "[62,50,-1,[[-100,0,130],[1300,0,100],[1300,330,95],[150,330,95],[150,660,95],[1300,660,100],[1300,990,130],[-100,990,130]],0]", n: 670, zones: [[53,72],[189,207],[331,354]] },
+  { nom: "Chicanes", k: "[62,50,-1,[[-100,0,200],[800,0,70],[1000,150,70],[1200,0,70],[1400,150,70],[1600,0,200],[1900,500,200],[1000,520,150],[-100,500,200]],0]", n: 440, zones: [] },
+  { nom: "Enchaînement en S", k: "[66,50,-1,[[-100,0,160],[900,0,200],[1500,300,200],[1100,700,200],[500,1000,200],[1000,1300,200],[1600,1500,200],[-100,1500,160],[-500,750,250]],0]", n: 605, zones: [[238,270]] },
+  { nom: "Grand virage rapide", k: "[78,56,-1,[[-100,0,420],[1800,0,450],[1800,1000,420],[-100,1000,420]],0]", n: 507, zones: [] },
+  { nom: "Piste étroite", k: "[46,30,-1,[[-100,0,130],[1000,0,110],[1000,400,90],[700,400,80],[700,700,80],[1200,700,100],[1200,1100,110],[-100,1100,130]],0]", n: 504, zones: [[40,60],[74,90]] },
+  { nom: "Virage qui se referme", k: "[64,50,-1,[[-100,0,200],[1600,0,300],[1700,900,300],[1000,950,160],[900,550,110],[400,550,100],[400,1000,100],[-100,1000,200]],0]", n: 560, zones: [] }
 ];
 function brakesFor(circ) { const t = LINEBRAKES.find(l => l.k === lineKey(circ.spec) && l.n === circ.N); return t ? t.zones : null; }
 function storedLine(circ) {
@@ -802,7 +827,7 @@ function netSample(buf, now) {
     a: A.a + da * u, vx: A.vx + (B.vx - A.vx) * u, vy: A.vy + (B.vy - A.vy) * u, st: A.st + (B.st - A.st) * u };
 }
 
-const CORE = { brakesFor, lineView, GP_CIRCUITS, netAdd, netSample, grassAmount, speedProfile, racingLine, makeAI, aiStep, distToTrackNear, collideWallsNear, generateCircuit, CFG, makeKart, stepKart, CIRCUIT, CIRCUITS, medalOf, medalRank, isUnlocked, validateCircuit, buildCircuit, distToTrack, collideWalls, cornerAt, buildTires, buildPosts, trackProgress, makeTimer, setRecord, updateTimer, fmtTime, fmtClock, fmtShort, fmtDelta };
+const CORE = { brakesFor, lineView, GP_CIRCUITS, ECOLE, netAdd, netSample, grassAmount, speedProfile, racingLine, makeAI, aiStep, distToTrackNear, collideWallsNear, generateCircuit, CFG, makeKart, stepKart, CIRCUIT, CIRCUITS, medalOf, medalRank, isUnlocked, validateCircuit, buildCircuit, distToTrack, collideWalls, cornerAt, buildTires, buildPosts, trackProgress, makeTimer, setRecord, updateTimer, fmtTime, fmtClock, fmtShort, fmtDelta };
 // END_PHYSICS
 
 /* ===================== JEU / RENDU ===================== */
@@ -835,7 +860,7 @@ if (typeof document !== 'undefined') {
     }
     return null;
   }
-  function loadRecords() { [...CIRCUITS, ...GP_CIRCUITS].forEach((c, i) => { records[c.id] = readRecord(c, i < CIRCUITS.length ? i : -1); }); }
+  function loadRecords() { [...CIRCUITS, ...GP_CIRCUITS, ...ECOLE].forEach((c, i) => { records[c.id] = readRecord(c, i < CIRCUITS.length ? i : -1); }); }
   const bestOf = i => records[CIRCUITS[i].id] ? records[CIRCUITS[i].id].best : null;
   const bests = () => CIRCUITS.map((c, i) => bestOf(i));
   const unlocked = i => isUnlocked(CIRCUITS, i, bests());
@@ -845,7 +870,7 @@ if (typeof document !== 'undefined') {
     try { localStorage.setItem(recKey(id), JSON.stringify(records[id])); } catch (e) {}
   }
   function clearProgress() {
-    try { [...CIRCUITS, ...GP_CIRCUITS].forEach(c => localStorage.removeItem(recKey(c.id))); localStorage.removeItem('kart-record-v1'); } catch (e) {}
+    try { [...CIRCUITS, ...GP_CIRCUITS, ...ECOLE].forEach(c => localStorage.removeItem(recKey(c.id))); localStorage.removeItem('kart-record-v1'); } catch (e) {}
     loadRecords();
     try { Object.keys(localStorage).filter(k => k.startsWith('kart-ghost-v1:')).forEach(k => localStorage.removeItem(k)); } catch (e) {}
   }
@@ -1019,7 +1044,7 @@ if (typeof document !== 'undefined') {
   const loadLevel = i => loadDef(CIRCUITS[i], i, 'menu');
   const restartLevel = () => { if (!(race && race.mp)) loadDef(curDef, level, returnTo); };   // en ligne, seul l'hôte relance
   let menuSel = 0, pauseSel = 0, menuMsg = null, clearArmed = 0;
-  const BACK_LABEL = { gp: 'GRANDS PRIX', menu: 'MENU PRINCIPAL', custom: 'MES CIRCUITS', edit: "RETOUR À L'ÉDITEUR" };
+  const BACK_LABEL = { gp: 'GRANDS PRIX ET ÉCOLE', menu: 'MENU PRINCIPAL', custom: 'MES CIRCUITS', edit: "RETOUR À L'ÉDITEUR" };
   const raceDone = () => race && race.phase === 'done';
   function pauseItems() {
     const it = [];
@@ -1472,6 +1497,7 @@ if (typeof document !== 'undefined') {
         ctx.font = `italic 800 22px ${FONT}`; ctx.fillStyle = gd <= 0 ? '#6ee7a0' : '#ff7a6b'; ctx.fillText('FANTÔME  ' + fmtDelta(gd), bx0, y0 + h + 28);
       } else if (!started && !race) {
         ctx.font = `italic 700 15px ${FONT}`; ctx.fillStyle = GOLD; ctx.fillText('PASSE LA LIGNE POUR LANCER LE CHRONO', bx0, y0 + h + 24);
+        if (curDef.tip) { ctx.font = `italic 700 14px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.85)'; wrapText(curDef.tip, 330).forEach((ln, q) => ctx.fillText(ln, bx0, y0 + h + 46 + q * 17)); }
       }
       ctx.textAlign = 'left'; }
 
@@ -1491,7 +1517,7 @@ if (typeof document !== 'undefined') {
       ctx.font = `italic 700 16px ${FONT}`; const hw = ctx.measureText(help).width;
       ctx.fillStyle = 'rgba(12,26,44,.7)'; ctx.beginPath(); ctx.roundRect(14, IH - 48, hw + 24, 32, 8); ctx.fill();
       ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillText(help, 26, IH - 26); }
-    ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.textAlign = 'right'; ctx.fillText((level >= 0 ? 'CIRCUIT ' + (level + 1) : curDef.gp ? 'GRAND PRIX' : race && race.mp ? 'PERSO' : 'MES CIRCUITS') + ' · ' + curDef.name.toUpperCase(), IW - 20, by + bh + 22); ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.textAlign = 'right'; ctx.fillText((level >= 0 ? 'CIRCUIT ' + (level + 1) : curDef.gp ? 'GRAND PRIX' : curDef.school ? 'ÉCOLE' : race && race.mp ? 'PERSO' : 'MES CIRCUITS') + ' · ' + curDef.name.toUpperCase(), IW - 20, by + bh + 22); ctx.textAlign = 'left';
   }
 
   /* ---------- menu principal et pause ---------- */
@@ -1521,7 +1547,7 @@ if (typeof document !== 'undefined') {
   }
   const fsOK = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
   function goFullscreen() { try { const el = document.documentElement, f = el.requestFullscreen || el.webkitRequestFullscreen; const r = f.call(el); const lock = () => { try { screen.orientation.lock('landscape').catch(() => {}); } catch (e) {} }; if (r && r.then) r.then(lock, () => {}); else lock(); } catch (e) {} }
-  const APP_VERSION = '1.6';
+  const APP_VERSION = '1.7';
   function drawVersion() {
     const small = innerHeight < 520;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.textAlign = 'left'; ctx.font = `italic 700 ${small ? 11 : 14}px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)';
@@ -1592,7 +1618,7 @@ if (typeof document !== 'undefined') {
         ctx.fillStyle = off ? 'rgba(255,255,255,.45)' : '#fff'; ctx.font = `italic 800 ${cp ? 15 : 17}px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText(label, x + bw / 2, by + bh / 2 + (cp ? 5 : 6)); };
       btn(bx1, 'ADVERSAIRES : ' + (settings.opp || 'AUCUN') + (touchUI ? '' : '  (O)'), settings.opp === 0); btn(bx2, 'NIVEAU : ' + LEVELS[settings.lvl].name + (touchUI ? '' : '  (P)'), settings.opp === 0);
       rects.oppBtn = { x: ox + bx1 * sc, y: oy + by * sc, w: bw * sc, h: bh * sc }; rects.lvlBtn = { x: ox + bx2 * sc, y: oy + by * sc, w: bw * sc, h: bh * sc };
-      btn(bx3, 'GRANDS PRIX' + (touchUI ? '' : '  (G)'), false); rects.gpBtn = { x: ox + bx3 * sc, y: oy + by * sc, w: bw * sc, h: bh * sc }; }
+      btn(bx3, 'AUTRES CIRCUITS' + (touchUI ? '' : '  (G)'), false); rects.gpBtn = { x: ox + bx3 * sc, y: oy + by * sc, w: bw * sc, h: bh * sc }; }
     ctx.textAlign = 'center';
     const now = performance.now();
     if (menuMsg && now < menuMsg.until) { ctx.font = `italic 800 22px ${FONT}`; ctx.fillStyle = menuMsg.color; ctx.fillText(menuMsg.text, DW / 2, cp ? 440 : 638); }
@@ -1642,7 +1668,7 @@ if (typeof document !== 'undefined') {
     ctx.fillStyle = 'rgba(8,16,28,.62)'; ctx.fillRect(0, 0, W2, H2);
     ctx.fillStyle = 'rgba(12,26,44,.96)'; ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 16); ctx.fill();
     ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 56px ${FONT}`; ctx.fillText(done ? 'ARRIVÉE' : race && race.mp ? 'MENU' : 'PAUSE', px + pw / 2, py + 68);
-    ctx.font = `italic 700 19px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText((level >= 0 ? 'CIRCUIT ' + (level + 1) : curDef.gp ? 'GRAND PRIX' : race && race.mp ? 'PERSO' : 'MES CIRCUITS') + ' · ' + def.name.toUpperCase(), px + pw / 2, py + 98);
+    ctx.font = `italic 700 19px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText((level >= 0 ? 'CIRCUIT ' + (level + 1) : curDef.gp ? 'GRAND PRIX' : curDef.school ? 'ÉCOLE' : race && race.mp ? 'PERSO' : 'MES CIRCUITS') + ' · ' + def.name.toUpperCase(), px + pw / 2, py + 98);
     if (done) {
       const nT = race.ais.length + 1, r = race.rank;
       ctx.font = `italic 800 60px ${FONT}`; ctx.fillStyle = r === 1 ? '#ffd23f' : r === 2 ? '#dfe6ee' : r === 3 ? '#d08a4a' : '#fff'; ctx.fillText(r + (r === 1 ? 'er' : 'e') + ' / ' + nT, px + pw / 2, py + 168);
@@ -1830,39 +1856,58 @@ if (typeof document !== 'undefined') {
     if (!touchUI && !cp) ctx.fillText('↑ ↓ CHOISIR   ESPACE : JOUER   E : MODIFIER   C : CODE   SUPPR : SUPPRIMER   ÉCHAP : RETOUR', W2 / 2, H2 - 24); ctx.textAlign = 'left';
   }
   const polyCache = new Map();
-  /* ===== Grands Prix ===== */
-  let gpSel = 0; const gpRects = [];
+  /* ===== Grands Prix et école de pilotage ===== */
+  let gpSel = 0, gpTab = 0; const gpRects = [];
+  const gpList = () => (gpTab ? ECOLE : GP_CIRCUITS);
   function gpOpen() { mode = 'gp'; clearInput(); }
-  function gpPlay(i) { gpSel = i; loadDef(GP_CIRCUITS[i], -1, 'gp'); }
+  function gpPlay(i) { gpSel = i; loadDef(gpList()[i], -1, 'gp'); }
+  function gpTabSet(t) { gpTab = t; gpSel = Math.min(gpSel, gpList().length - 1); }
   function gpKey(e) {
-    const c = e.code, n = GP_CIRCUITS.length;
+    const c = e.code, n = gpList().length;
     if (c === 'Escape') mode = 'menu';
     else if (c === 'ArrowLeft') gpSel = (gpSel + n - 1) % n;
     else if (c === 'ArrowRight') gpSel = (gpSel + 1) % n;
+    else if (c === 'ArrowDown' || c === 'ArrowUp' || c === 'Tab') { e.preventDefault(); gpTabSet(1 - gpTab); }
     else if ((c === 'Enter' || c === 'Space') && !e.repeat) gpPlay(gpSel);
     else if (c === 'KeyO' && !e.repeat) cycleOpp();
   }
   function drawGP() {
     const s = DPR, W2 = innerWidth, H2 = innerHeight; bgFill(W2, H2, s);
-    const DW = 1130, DH = 520, k = Math.min(W2 / DW, H2 / DH, 1.4), ox = (W2 - DW * k) / 2, oy = (H2 - DH * k) / 2;
+    const DW = 1130, DH = 520, k = Math.min(W2 / DW, H2 / DH, 1.4), ox = (W2 - DW * k) / 2, oy = (H2 - DH * k) / 2, list = gpList();
     ctx.setTransform(s * k, 0, 0, s * k, s * ox, s * oy); gpRects.length = 0;
     const zone = (x, y, w, h, act) => gpRects.push({ x: ox + x * k, y: oy + y * k, w: w * k, h: h * k, act });
-    const box = (x, y, w, h, label, act) => { ctx.fillStyle = 'rgba(255,255,255,.13)'; ctx.beginPath(); ctx.roundRect(x, y, w, h, 9); ctx.fill(); ctx.fillStyle = '#fff'; ctx.font = `italic 800 18px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText(label, x + w / 2, y + h / 2 + 6); zone(x, y, w, h, act); };
-    ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 54px ${FONT}`; ctx.fillText('GRANDS PRIX', DW / 2, 70);
+    const box = (x, y, w, h, label, act, on) => { ctx.fillStyle = on ? 'rgba(245,158,11,.35)' : 'rgba(255,255,255,.13)'; ctx.beginPath(); ctx.roundRect(x, y, w, h, 9); ctx.fill(); ctx.fillStyle = '#fff'; ctx.font = `italic 800 18px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText(label, x + w / 2, y + h / 2 + 6); zone(x, y, w, h, act); };
     box(24, 28, 130, 40, '← RETOUR', () => { mode = 'menu'; });
     box(DW - 264, 28, 240, 40, 'ADVERSAIRES : ' + (settings.opp || 'AUCUN'), cycleOpp);
-    const cw = 210, gap = 14, x0 = (DW - GP_CIRCUITS.length * cw - (GP_CIRCUITS.length - 1) * gap) / 2;
-    GP_CIRCUITS.forEach((def, i) => {
-      const x = x0 + i * (cw + gap), y = 100, best = records[def.id] ? records[def.id].best : null;
-      ctx.fillStyle = 'rgba(12,26,44,.9)'; ctx.beginPath(); ctx.roundRect(x, y, cw, 380, 16); ctx.fill();
+    box(DW / 2 - 250, 28, 245, 44, 'GRANDS PRIX', () => gpTabSet(0), gpTab === 0); box(DW / 2 + 5, 28, 245, 44, 'ÉCOLE DE PILOTAGE', () => gpTabSet(1), gpTab === 1);
+    const card = (def, i, x, y, cw, ch, compact) => {
+      const best = records[def.id] ? records[def.id].best : null;
+      ctx.fillStyle = 'rgba(12,26,44,.9)'; ctx.beginPath(); ctx.roundRect(x, y, cw, ch, 16); ctx.fill();
       if (i === gpSel) { ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 4; ctx.stroke(); }
-      thumb(levelPoly(def.spec), x + 14, y + 20, cw - 28, 170);
-      ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 28px ${FONT}`; ctx.fillText(def.name.toUpperCase(), x + 14, y + 230, cw - 28);
-      ctx.fillStyle = 'rgba(255,255,255,.65)'; ctx.font = `italic 700 14px ${FONT}`; wrapText(def.blurb, cw - 28).slice(0, 2).forEach((line, n) => ctx.fillText(line, x + 14, y + 252 + n * 16));
-      drawMedals(x + 8, y + 290, cw - 16, def, best);
-      ctx.textAlign = 'left'; ctx.fillStyle = best ? '#ffd23f' : 'rgba(255,255,255,.4)'; ctx.font = `italic 800 19px ${FONT}`; ctx.fillText(best ? 'RECORD ' + fmtTime(best) : 'AUCUN RECORD', x + 14, y + 364, cw - 28);
-      zone(x, y, cw, 380, () => gpPlay(i));
-    });
+      if (compact) {
+        thumb(levelPoly(def.spec), x + 10, y + 12, 118, ch - 24);
+        ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 21px ${FONT}`; ctx.fillText(def.name.toUpperCase(), x + 138, y + 32, cw - 148);
+        ctx.fillStyle = 'rgba(255,255,255,.65)'; ctx.font = `italic 700 13px ${FONT}`; wrapText(def.blurb, cw - 148).slice(0, 2).forEach((line, n) => ctx.fillText(line, x + 138, y + 52 + n * 15));
+        drawMedals(x + 134, y + 94, cw - 144, def, best);
+        ctx.textAlign = 'left'; ctx.fillStyle = best ? '#ffd23f' : 'rgba(255,255,255,.4)'; ctx.font = `italic 800 16px ${FONT}`; ctx.fillText(best ? 'RECORD ' + fmtTime(best) : 'AUCUN RECORD', x + 138, y + ch - 14, cw - 148);
+      } else {
+        thumb(levelPoly(def.spec), x + 14, y + 20, cw - 28, 170);
+        ctx.textAlign = 'left'; ctx.fillStyle = '#fff'; ctx.font = `italic 800 28px ${FONT}`; ctx.fillText(def.name.toUpperCase(), x + 14, y + 230, cw - 28);
+        ctx.fillStyle = 'rgba(255,255,255,.65)'; ctx.font = `italic 700 14px ${FONT}`; wrapText(def.blurb, cw - 28).slice(0, 2).forEach((line, n) => ctx.fillText(line, x + 14, y + 252 + n * 16));
+        drawMedals(x + 8, y + 290, cw - 16, def, best);
+        ctx.textAlign = 'left'; ctx.fillStyle = best ? '#ffd23f' : 'rgba(255,255,255,.4)'; ctx.font = `italic 800 19px ${FONT}`; ctx.fillText(best ? 'RECORD ' + fmtTime(best) : 'AUCUN RECORD', x + 14, y + 364, cw - 28);
+      }
+      zone(x, y, cw, ch, () => gpPlay(i));
+    };
+    if (!gpTab) {
+      const cw = 210, gap = 14, x0 = (DW - list.length * cw - (list.length - 1) * gap) / 2;
+      list.forEach((def, i) => card(def, i, x0 + i * (cw + gap), 100, cw, 380, false));
+    } else {
+      const cw = 262, ch = 180, gap = 14, per = 4, x0 = (DW - per * cw - (per - 1) * gap) / 2;
+      list.forEach((def, i) => card(def, i, x0 + (i % per) * (cw + gap), 100 + Math.floor(i / per) * (ch + gap), cw, ch, true));
+      ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.font = `italic 700 16px ${FONT}`;
+      ctx.fillText('Chaque circuit travaille une difficulté. Les conseils s\'affichent avant le départ.', DW / 2, 100 + 2 * (ch + gap) + 22);
+    }
     ctx.textAlign = 'left';
   }
   function levelPoly(spec) { const k = JSON.stringify(spec.vertices) + spec.halfWidth; let p = polyCache.get(k); if (!p) { p = buildCircuit(spec, 20).poly; if (polyCache.size > 60) polyCache.clear(); polyCache.set(k, p); } return p; }
