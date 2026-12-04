@@ -178,8 +178,8 @@ const GP_CIRCUITS = [
 ];
 // École de pilotage : des circuits courts, chacun centré sur une difficulté. Médailles d'après le tour de référence (ligne idéale, rythme d'un bon pilote).
 const ECOLE = [
-  { id: 'ec-freinage', name: "Freinage", blurb: "Une longue ligne droite, une épingle", tip: "Freine tard mais droit, avant de tourner : un kart qui freine en virage perd de la vitesse et sort large.", school: true, medals: { bronze: 13.5, silver: 12, gold: 11.2 },
-    spec: {"halfWidth":64,"runoff":50,"kartRadius":14,"vertices":[[-100,0,85],[1900,0,85],[1900,320,85],[-100,320,85]]} },
+  { id: 'ec-freinage2', name: "Freinage", blurb: "Une longue ligne droite, une épingle", tip: "Freine tard mais droit, avant de tourner : un kart qui freine en virage perd de la vitesse et sort large.", school: true, medals: { bronze: 16.2, silver: 14.3, gold: 13.4 },
+    spec: {"halfWidth":56,"runoff":36,"kartRadius":14,"vertices":[[-100,0,85],[2300,0,85],[2300,190,85],[-100,190,85]]} },
   { id: 'ec-epingles', name: "Épingles", blurb: "Des demi-tours enchaînés", tip: "Sors chaque épingle bien en ligne et accélère tôt : la vitesse de sortie se garde sur toute la ligne droite suivante.", school: true, medals: { bronze: 19.8, silver: 17.5, gold: 16.4 },
     spec: {"halfWidth":62,"runoff":50,"kartRadius":14,"vertices":[[-100,0,130],[1300,0,100],[1300,330,95],[150,330,95],[150,660,95],[1300,660,100],[1300,990,130],[-100,990,130]]} },
   { id: 'ec-chicanes', name: "Chicanes", blurb: "Un zigzag à passer sans lever le pied", tip: "Prends la chicane tout droit au centre, sans zigzaguer : coupe les bosses plutôt que de les suivre.", school: true, medals: { bronze: 12.5, silver: 11, gold: 10.3 },
@@ -626,7 +626,7 @@ const LINEBRAKES = [
   { nom: "Monaco", k: "[48,32,21,[[916,-1481,108],[1075,-1469,98],[1154,-1092,190],[1245,-1246,125],[1184,-1424,126],[1545,-1603,163],[1420,-1250,600],[1335,-773,600,54],[1028,-362,447,54],[453,-106,545],[27,-5,419],[-861,188,134],[-963,335,173],[-989,635,122],[-890,673,197],[-790,1195,511],[-892,1298,389],[-752,1529,392],[-461,1784,439],[-570,1817,133],[-758,1875,87],[-1029,1435,285,56],[-1185,402,385,56],[-1095,72,104],[-520,-56,506],[-10,-163,85],[568,-346,85],[746,-447,193],[696,-710,171],[492,-885,91]],0]", n: 1122, zones: [[310,326],[386,413],[427,445],[845,864],[967,995]] },
   { nom: "Montréal", k: "[48,32,27,[[791,1292,85],[825,1530,600],[775,2013,118],[1033,2085,131],[818,2243,302],[416,2053,442],[84,1762,104],[120,1580,85],[-112,1303,129],[-305,1158,203],[-344,989,85],[-348,481,85],[-635,498,163],[-710,196,170],[-741,-199,600],[-716,-717,600],[-570,-1285,102],[-404,-1306,167],[-333,-1466,438],[-187,-2108,600],[-186,-2550,106],[-247,-2826,600],[-314,-3096,85],[-38,-2739,600],[-18,-2425,85],[254,-1705,85],[636,109,85],[562,230,99]],0]", n: 1166, zones: [[109,147],[747,779]] }
 ,
-  { nom: "Freinage", k: "[64,50,-1,[[-100,0,85],[1900,0,85],[1900,320,85],[-100,320,85]],0]", n: 449, zones: [[309,330]] },
+  { nom: "Freinage", k: "[56,36,-1,[[-100,0,85],[2300,0,85],[2300,190,85],[-100,190,85]],0]", n: 503, zones: [[96,124],[348,375]] },
   { nom: "Épingles", k: "[62,50,-1,[[-100,0,130],[1300,0,100],[1300,330,95],[150,330,95],[150,660,95],[1300,660,100],[1300,990,130],[-100,990,130]],0]", n: 670, zones: [[53,72],[189,207],[331,354]] },
   { nom: "Chicanes", k: "[62,50,-1,[[-100,0,200],[800,0,70],[1000,150,70],[1200,0,70],[1400,150,70],[1600,0,200],[1900,500,200],[1000,520,150],[-100,500,200]],0]", n: 440, zones: [] },
   { nom: "Enchaînement en S", k: "[66,50,-1,[[-100,0,160],[900,0,200],[1500,300,200],[1100,700,200],[500,1000,200],[1000,1300,200],[1600,1500,200],[-100,1500,160],[-500,750,250]],0]", n: 605, zones: [[238,270]] },
@@ -1547,7 +1547,7 @@ if (typeof document !== 'undefined') {
   }
   const fsOK = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
   function goFullscreen() { try { const el = document.documentElement, f = el.requestFullscreen || el.webkitRequestFullscreen; const r = f.call(el); const lock = () => { try { screen.orientation.lock('landscape').catch(() => {}); } catch (e) {} }; if (r && r.then) r.then(lock, () => {}); else lock(); } catch (e) {} }
-  const APP_VERSION = '1.7';
+  const APP_VERSION = '1.7.1';
   function drawVersion() {
     const small = innerHeight < 520;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.textAlign = 'left'; ctx.font = `italic 700 ${small ? 11 : 14}px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)';
