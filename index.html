@@ -187,6 +187,31 @@ function medalRank(x) { return x === 'gold' ? 3 : x === 'silver' ? 2 : x === 'br
 // un circuit est jouable si c'est le premier, ou si on a au moins une médaille sur le précédent
 function isUnlocked(circuits, i, bests) { return i === 0 || medalOf(bests[i - 1], circuits[i - 1].medals) !== null; }
 
+// Zone de dégagement de chaque point, côté +1 (normale à gauche du sens de marche) et côté -1. Elle vaut `runoff` au plus, mais :
+//  - jamais au-delà de la moitié de l'écart avec une autre portion de piste située de ce côté (corde nettement plus courte que le trajet) :
+//    les deux murs ne se fondent pas en un seul, il reste un mur entre elles ;
+//  - à l'intérieur d'un virage serré, jamais au-delà du rayon intérieur (sinon les zones des deux branches se recouvrent autour du centre).
+// Chaque côté est calculé seul : l'extérieur d'une épingle garde sa largeur.
+function runoffProfile(P, hw, ds, RO) {
+  const n = P.length, mod = k => ((k % n) + n) % n, out = { 1: new Float64Array(n).fill(RO), '-1': new Float64Array(n).fill(RO) }, nrm = [];
+  for (let i = 0; i < n; i++) { const a = P[mod(i - 1)], b = P[mod(i + 1)], tx = b[0] - a[0], ty = b[1] - a[1], l = Math.hypot(tx, ty) || 1; nrm.push([-ty / l, tx / l]); }
+  for (let i = 0; i < n; i++) {
+    const m = { 1: RO, '-1': RO };
+    for (let j = 0; j < n; j++) {
+      const sep = Math.min(Math.abs(j - i), n - Math.abs(j - i)) * ds; if (sep < 60) continue;
+      const dx = P[j][0] - P[i][0], dy = P[j][1] - P[i][1], d2 = dx * dx + dy * dy; if (d2 > 4 * (hw[i] + RO) * (hw[i] + RO) * 1.1) continue;
+      const d = Math.sqrt(d2); if (d >= 0.75 * sep) continue;
+      const side = dx * nrm[i][0] + dy * nrm[i][1] >= 0 ? 1 : -1;
+      m[side] = Math.min(m[side], (d - 3 - hw[i] - hw[j]) / 2);
+    }
+    // intérieur d'un virage : le centre de courbure est du côté où se trouve le milieu des voisins
+    const A = P[mod(i - 5)], B = P[i], Cc = P[mod(i + 5)], ab = Math.hypot(B[0] - A[0], B[1] - A[1]), bc = Math.hypot(Cc[0] - B[0], Cc[1] - B[1]), ac = Math.hypot(Cc[0] - A[0], Cc[1] - A[1]), cr = Math.abs((B[0] - A[0]) * (Cc[1] - A[1]) - (B[1] - A[1]) * (Cc[0] - A[0]));
+    if (cr > 1e-6) { const R = ab * bc * ac / (2 * cr), inner = ((A[0] + Cc[0]) / 2 - B[0]) * nrm[i][0] + ((A[1] + Cc[1]) / 2 - B[1]) * nrm[i][1] >= 0 ? 1 : -1; m[inner] = Math.min(m[inner], R - hw[i] - 2); }
+    out[1][i] = Math.max(0, m[1]); out[-1][i] = Math.max(0, m[-1]);   // là où il n'y a pas la place, le mur est le bord de la route
+  }
+  for (const side of [1, -1]) { const ro = out[side]; for (let pass = 0; pass < 2; pass++) { for (let k = 1; k <= 2 * n; k++) { const i = k % n, p = (k - 1) % n; ro[i] = Math.min(ro[i], ro[p] + 0.15 * ds); } for (let k = 2 * n - 1; k >= 0; k--) { const i = k % n, p = (k + 1) % n; ro[i] = Math.min(ro[i], ro[p] + 0.15 * ds); } } }
+  return out;
+}
 function buildCircuit(spec, ds) {
   const V = spec.vertices, n = V.length;
   const unit = (x, y) => { const l = Math.hypot(x, y); return [x / l, y / l]; };
@@ -267,7 +292,12 @@ function buildCircuit(spec, ds) {
   // grille de départ: 250 px derrière la ligne (l'arrivée est à l'index 0), cap = sens de la piste
   const gi = N - Math.round(250 / ds), gn = (gi + 1) % N;
   const grid = { idx: gi, x: poly[gi][0], y: poly[gi][1], angle: Math.atan2(poly[gn][1] - poly[gi][1], poly[gn][0] - poly[gi][0]) };
-  return { spec, poly, ds, L, N, corners, pointAt, startOffset, grid, firstStraight: seq[2 * startSeg].len, startSeg, hw, hwAt, constW, markPts, lines };
+  let roCache = null; const roArr = () => roCache || (roCache = runoffProfile(poly, hw, ds, spec.runoff));
+  // zone de dégagement au point le plus proche q, du côté où se trouve le point (px, py) : +1 gauche du sens de marche, -1 droite
+  const sideOf = (q, px, py) => { const a = poly[q.index], b = poly[(q.index + 1) % N], tx = b[0] - a[0], ty = b[1] - a[1]; return (px - q.px) * -ty + (py - q.py) * tx >= 0 ? 1 : -1; };
+  const roAt = (q, px, py) => { const A = roArr()[px === undefined ? 1 : sideOf(q, px, py)], a = A[q.index], b = A[(q.index + 1) % N]; return a + (b - a) * q.t; };
+  let flatCache = null; const roFlat = () => (flatCache === null ? (flatCache = roArr()[1].every(v => v === spec.runoff) && roArr()[-1].every(v => v === spec.runoff)) : flatCache);
+  return { roArr, roAt, roFlat, spec, poly, ds, L, N, corners, pointAt, startOffset, grid, firstStraight: seq[2 * startSeg].len, startSeg, hw, hwAt, constW, markPts, lines };
 }
 
 // point le plus proche de la ligne centrale (polyligne fermée)
@@ -286,8 +316,10 @@ function distToTrack(poly, x, y) {
 }
 
 // mur au bout de la zone de dégagement: on ramène le kart et on annule la vitesse vers l'extérieur
+// Le mur est le bord de la zone dégagée, rapproché de la taille du kart. Là où deux portions de piste passent près l'une de l'autre,
+// la zone de chacune est raccourcie (voir runoffAt) : les deux murs se touchent, on ne peut pas passer entre les deux.
 function collideWalls(k, circ) {
-  const s = circ.spec, q = distToTrack(circ.poly, k.x, k.y), lim = circ.hwAt(q) + s.runoff - s.kartRadius;
+  const s = circ.spec, q = distToTrack(circ.poly, k.x, k.y), lim = circ.hwAt(q) + circ.roAt(q, k.x, k.y) - s.kartRadius;
   k.hit = false;
   if (q.dist > lim) {
     const nx = (k.x - q.px) / q.dist, ny = (k.y - q.py) / q.dist;
@@ -335,6 +367,31 @@ function buildTires(circ) {
     }
   }
   return kept;
+}
+
+// poteaux : là où le kart est arrêté sans qu'aucun bord de la zone de dégagement ne soit visible à moins de 21 px (coin de zone, pincement),
+// on plante un poteau au bord du mur, pour qu'il n'y ait jamais de mur invisible. Candidats : le long de la frontière de blocage, à partir de chaque point de piste.
+function buildPosts(circ) {
+  const P = circ.poly, N = circ.N, r = circ.spec.kartRadius, mod = i => ((i % N) + N) % N, bad = [];
+  const vis = (x, y) => { const q = distToTrack(P, x, y); return q.dist <= circ.hwAt(q) + circ.roAt(q, x, y); };
+  const hasEdge = (x, y, nx, ny) => {
+    if (!vis(x + nx * (r + 2), y + ny * (r + 2))) return true;   // cas courant : le bord est juste derrière, dans la direction où le kart bute
+    for (let a = 0; a < 16; a++) for (const rr of [8, 15, 21]) if (!vis(x + Math.cos(a * Math.PI / 8) * rr, y + Math.sin(a * Math.PI / 8) * rr)) return true;
+    for (let rr = 3; rr <= 21; rr += 3) for (let k = 0; k < 32; k++) if (!vis(x + Math.cos(k * Math.PI / 16) * rr, y + Math.sin(k * Math.PI / 16) * rr)) return true;
+    return false;
+  };
+  for (let i = 0; i < N; i++) {
+    const a = P[mod(i - 1)], b = P[mod(i + 1)], tx = b[0] - a[0], ty = b[1] - a[1], l = Math.hypot(tx, ty) || 1;
+    for (const side of [1, -1]) for (let f = 0; f < 3; f++) {
+      const o = circ.hw[i] + circ.roArr()[side][i] - r, x = P[i][0] - ty / l * side * o + tx / l * (f - 1) * circ.ds / 3, y = P[i][1] + tx / l * side * o + ty / l * (f - 1) * circ.ds / 3;
+      const q = distToTrack(P, x, y), lim = circ.hwAt(q) + circ.roAt(q, x, y) - r;
+      if (Math.abs(q.dist - lim) > 1.5 || hasEdge(x, y, (x - q.px) / q.dist, (y - q.py) / q.dist)) continue;
+      bad.push([q.px + (x - q.px) / q.dist * (lim + r), q.py + (y - q.py) / q.dist * (lim + r)]);   // au bord visible, dans la direction où le kart bute
+    }
+  }
+  const posts = [];
+  for (const p of bad) if (!posts.some(o => Math.hypot(o[0] - p[0], o[1] - p[1]) < 26)) posts.push(p);
+  return posts;
 }
 
 /* ---------- Chrono: tours, points de contrôle, meilleur tour ---------- */
@@ -496,9 +553,9 @@ function generateCircuit(seed, difficulty) {
 const LINE_MARGIN = 7;
 const LINE_GRIP = 2.4, LINE_STEER = 1.3;   // ce que le kart tient réellement en virage (mesuré sur 8 circuits et 75 aléatoires, sans toucher les murs)   // marge (px) entre le kart et le bord de la piste
 // profil de vitesse le long d'une trajectoire fermée: limite d'adhérence/direction, puis accélération et freinage possibles
-function speedProfile(X, Y) {
+function speedProfile(X, Y, grip, steer, brakeScale) {   // grip / steer / brakeScale : hypothèses d'adhérence, de direction et de freinage (par défaut celles de l'IA)
   const n = X.length, v = new Float64Array(n), seg = new Float64Array(n), vl = new Float64Array(n), m = 2;
-  const aLat = CFG.frontGrip * LINE_GRIP, wMax = CFG.steerRate * LINE_STEER;
+  const aLat = CFG.frontGrip * (grip || LINE_GRIP), wMax = CFG.steerRate * (steer || LINE_STEER);
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n; seg[i] = Math.hypot(X[j] - X[i], Y[j] - Y[i]) || 1e-6;
     const a = (i - m + n) % n, b = (i + m) % n, ax = X[i] - X[a], ay = Y[i] - Y[a], bx = X[b] - X[i], by = Y[b] - Y[i], cx = X[b] - X[a], cy = Y[b] - Y[a];
@@ -507,7 +564,7 @@ function speedProfile(X, Y) {
     vl[i] = k < 1e-6 ? CFG.maxFwd : Math.min(CFG.maxFwd, Math.sqrt(aLat / k), wMax / k);
   }
   for (let i = 0; i < n; i++) v[i] = vl[i];
-  const acc = s => Math.max(8, CFG.accel - CFG.drag * s - CFG.rolling), dec = s => CFG.brake * 0.9 + CFG.drag * s;
+  const acc = s => Math.max(8, CFG.accel - CFG.drag * s - CFG.rolling), dec = s => CFG.brake * (brakeScale || 0.9) + CFG.drag * s;
   for (let pass = 0; pass < 2; pass++) for (let i = 0; i < n; i++) { const j = (i + 1) % n; v[j] = Math.min(v[j], Math.sqrt(v[i] * v[i] + 2 * acc(v[i]) * seg[i])); }
   for (let pass = 0; pass < 2; pass++) for (let i = n - 1; i >= 0; i--) { const j = (i + 1) % n; v[i] = Math.min(v[i], Math.sqrt(v[j] * v[j] + 2 * dec(v[j]) * seg[i])); }
   let T = 0; for (let i = 0; i < n; i++) { const j = (i + 1) % n; T += seg[i] / Math.max(20, (v[i] + v[j]) / 2); }
@@ -540,6 +597,19 @@ const LINES = [
     b: [100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,101,101,102,102,102,101,101,100,100,100,100,100,102,104,106,107,109,110,110,108,108,105,103,101,100,100,101,108,115,115,115,118,119,119,117,113,108,105,101,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,101,101,101,103,103,106,108,112,115,118,121,122,121,123,122,123,121,119,116,113,110,108,105,104,102,101,100,100,100,100,100,100,100,100,101,102,104,106,109,110,111,110,109,106,104,102,101,101,103,105,108,110,110,110,108,105,103,101,100,101,102,102,103,104,106,107,110,110,109,108,107,106,106,105,106,104,104,104,104,104,103,103,102,100,100,100,100,100,100,100,101,102,104,106,107,106,104,102,101,101,104,106,108,106,104,102,103,104,107,108,109,111,115,118,120,118,115,111,111,111,113,117,117,114,114,111,105,103,101,100,101,102,102,103,103,102,102,101,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,101,102,104,106,110,112,115,116,116,115,114,112,110,107,106,104,103,102,101,101,101,101,102,102,103,103,103,104,105,105,106,106,106,106,106,106,105,105,104,104,103,102,102,101,100,100,100,100] }
 ];
 const lineKey = s => JSON.stringify([s.halfWidth, s.runoff, s.start === undefined ? -1 : s.start, s.vertices, s.marks || 0]);
+// Freinages affichés qui servent vraiment : pour chacun, un pilote IA a roulé la ligne avec et sans ce ralentissement (vraie physique du kart) ;
+// ne sont gardés que ceux dont la suppression fait perdre du temps ou sortir de la piste (plus de 0,3 s). Les autres virages se prennent à fond.
+const LINEBRAKES = [
+  { nom: "Découverte", k: "[72,56,-1,[[-100,0,200],[1800,0,220],[1800,700,170],[1250,700,110],[1250,1000,110],[500,1000,150],[500,450,110],[-100,450,130]],0]", n: 528, zones: [] },
+  { nom: "Grand Prix", k: "[84,60,-1,[[-300,0,300],[2300,0,320],[2600,700,260],[2000,1000,200],[2000,1500,170],[1300,1500,200],[1000,1000,140],[500,1400,260],[-300,1100,250]],0]", n: 786, zones: [] },
+  { nom: "Technique", k: "[62,50,-1,[[-200,0,130],[1400,0,150],[1400,500,100],[900,500,95],[900,850,95],[1400,850,100],[1400,1250,120],[-100,1250,120],[-100,850,100],[-500,850,100],[-500,350,130]],0]", n: 668, zones: [] },
+  { nom: "Spielberg", k: "[58,40,22,[[-153,926,137],[-435,526,600],[-609,235,455],[-789,-156,600],[-915,-313,128],[-1339,-682,85],[-806,-658,85],[-48,-532,89],[343,-515,271],[428,-450,161],[270,-235,311],[4,-209,362],[-347,-266,111],[-483,-220,167],[-517,-70,189],[-328,259,85],[-164,330,132],[-3,128,311],[181,64,332],[1073,45,117],[1192,60,91],[1324,479,85],[1093,579,244]],0]", n: 857, zones: [[226,254],[389,420]] },
+  { nom: "Monza", k: "[58,40,26,[[-782,920,215],[-684,-212,175],[-593,-268,120],[-660,-499,367],[-638,-819,114],[-610,-955,160],[-499,-1153,156],[-235,-1305,85],[-36,-1349,471],[693,-1397,149],[732,-1467,148],[1276,-1632,285],[1367,-1658,204],[1450,-1563,123],[1496,-1086,185],[1485,-1027,123],[893,-705,434],[764,-608,600],[-93,139,85],[-99,338,136],[-238,492,199],[-419,2250,209],[-444,2338,147],[-561,2403,242],[-771,2328,334],[-848,2083,396],[-865,1669,328]],0]", n: 1074, zones: [] },
+  { nom: "Silverstone", k: "[58,40,32,[[502,-1554,212],[683,-1528,140],[804,-1082,146],[834,-536,85],[919,-359,85],[833,-43,202],[951,146,287],[950,253,106],[714,403,85],[108,1501,600],[-118,1839,160],[-311,1737,85],[-419,1536,469],[-754,1124,94],[-933,1221,85],[-1043,1020,566],[-1068,913,192],[-460,120,229],[-376,91,143],[-74,126,85],[111,95,600],[336,-176,257],[463,-129,127],[507,203,85],[682,-93,534],[653,-288,85],[-275,-1130,364],[-414,-1172,85],[-559,-911,224],[-613,-811,110],[-733,-973,85],[-530,-1354,258],[-301,-1482,85]],0]", n: 1142, zones: [[750,779],[960,983],[1000,1019]] },
+  { nom: "Monaco", k: "[48,32,21,[[916,-1481,108],[1075,-1469,98],[1154,-1092,190],[1245,-1246,125],[1184,-1424,126],[1545,-1603,163],[1420,-1250,600],[1335,-773,600,54],[1028,-362,447,54],[453,-106,545],[27,-5,419],[-861,188,134],[-963,335,173],[-989,635,122],[-890,673,197],[-790,1195,511],[-892,1298,389],[-752,1529,392],[-461,1784,439],[-570,1817,133],[-758,1875,87],[-1029,1435,285,56],[-1185,402,385,56],[-1095,72,104],[-520,-56,506],[-10,-163,85],[568,-346,85],[746,-447,193],[696,-710,171],[492,-885,91]],0]", n: 1122, zones: [[310,326],[386,413],[427,445],[845,864],[967,995]] },
+  { nom: "Montréal", k: "[48,32,27,[[791,1292,85],[825,1530,600],[775,2013,118],[1033,2085,131],[818,2243,302],[416,2053,442],[84,1762,104],[120,1580,85],[-112,1303,129],[-305,1158,203],[-344,989,85],[-348,481,85],[-635,498,163],[-710,196,170],[-741,-199,600],[-716,-717,600],[-570,-1285,102],[-404,-1306,167],[-333,-1466,438],[-187,-2108,600],[-186,-2550,106],[-247,-2826,600],[-314,-3096,85],[-38,-2739,600],[-18,-2425,85],[254,-1705,85],[636,109,85],[562,230,99]],0]", n: 1166, zones: [[109,147],[747,779]] }
+];
+function brakesFor(circ) { const t = LINEBRAKES.find(l => l.k === lineKey(circ.spec) && l.n === circ.N); return t ? t.zones : null; }
 function storedLine(circ) {
   const key = lineKey(circ.spec), L = LINES.find(l => l.k === key && l.n === circ.N);
   if (!L) return null;
@@ -630,7 +700,7 @@ function distToTrackNear(poly, x, y, hint, win) {
   return { dist: best, index: bi, t: bt, px: bx, py: by };
 }
 function collideWallsNear(k, circ, q) {
-  const s = circ.spec, lim = circ.hwAt(q) + s.runoff - s.kartRadius; k.hit = false;
+  const s = circ.spec, lim = circ.hwAt(q) + circ.roAt(q, k.x, k.y) - s.kartRadius; k.hit = false;
   if (q.dist > lim) {
     const nx = (k.x - q.px) / q.dist, ny = (k.y - q.py) / q.dist; k.x = q.px + nx * lim; k.y = q.py + ny * lim;
     const vn = k.vx * nx + k.vy * ny;
@@ -671,6 +741,33 @@ function aiStep(ai, dt) {
   if (ai.stuck > 2.2) { const p = line.pts[q.index], p2 = line.pts[(q.index + 3) % n]; k.x = p[0]; k.y = p[1]; k.angle = Math.atan2(p2[1] - p[1], p2[0] - p[0]); k.vx = k.vy = 0; ai.stuck = 0; }
 }
 
+// Ligne idéale telle qu'on l'affiche. L doit être la ligne de courbure minimale (racingLine(circ, { steps: [] })) : lisse par construction,
+// contrairement à la ligne réglée pour l'IA, dont les petites oscillations donnaient des zigzags et des freinages fantômes. La vitesse en est déduite
+// par la physique (adhérence, accélération, freinage d'un très bon pilote : le tour prédit colle à tes meilleurs temps, à 1 % près) ; le rouge
+// n'apparaît que pour un vrai freinage (au moins 15 % de la vitesse maximale perdus), le reste est un simple lever de pied.
+// Renvoie le tracé et les tronçons par couleur (0 plein gaz, 1 léger, 2 lent, 3 freinage).
+function lineView(L, keep) {   // keep : liste [début, fin] des freinages utiles (circuits du jeu) ; sinon on se fie au seuil de 15 %
+  const n = L.pts.length, mod = k => ((k % n) + n) % n, blur = (get, r) => { const out = new Array(n); for (let k = 0; k < n; k++) { let sum = 0, w = 0; for (let m = -r; m <= r; m++) { const q = r + 1 - Math.abs(m); sum += get(mod(k + m)) * q; w += q; } out[k] = sum / w; } return out; };
+  const px = blur(k => L.pts[k][0], 3), py = blur(k => L.pts[k][1], 3), pts = px.map((x, k) => [x, py[k]]), phys = speedProfile(Float64Array.from(px), Float64Array.from(py), 1.8, 1.1, 0.62).v, v = blur(k => phys[k], 5);
+  const zone = new Array(n).fill(false), dropOver = 0.15 * CFG.maxFwd;
+  let k = 0; while (k < n) {
+    if (!(v[mod(k + 1)] < v[k] - 0.4)) { k++; continue; }
+    let e = k; const top = v[k]; while (e < n + k && v[mod(e + 1)] < v[mod(e)] + 0.3) e++;      // la vitesse descend (une légère remontée ne coupe pas)
+    if (top - v[mod(e)] >= dropOver) {
+      if (!keep || keep.some(z => Math.abs(z[0] - k) <= 4 || Math.abs(z[0] - (k + n)) <= 4 || Math.abs(z[0] + n - k) <= 4)) for (let m = k; m <= e; m++) zone[mod(m)] = true;
+      else { let f = e; while (f < e + 120 && v[mod(f)] < top * 0.97) f++; for (let m = k - 6; m <= f + 4; m++) v[mod(m)] = Math.max(v[mod(m)], top); }   // virage inutile à ralentir : pleine vitesse
+    }
+    k = e + 1;
+  }
+  const col = v.map((x, m) => (zone[m] ? 3 : x / CFG.maxFwd >= 0.95 ? 0 : x / CFG.maxFwd >= 0.82 ? 1 : 2)), runs = [];
+  for (let pass = 0; pass < 3; pass++) for (let m = 0; m < n; m++) {      // une couleur qui ne dure que 1 ou 2 points est un flottement : on la fond dans la précédente
+    if (col[m] === 3) continue; const p = col[mod(m - 1)], q = col[mod(m + 1)];
+    if (col[m] !== p && col[m] !== q) col[m] = p; else if (col[m] !== p && col[mod(m + 2)] !== col[m]) col[m] = p;
+  }
+  let r0 = 0; for (let m = 1; m <= n; m++) if (m === n || col[m] !== col[r0]) { runs.push({ c: col[r0], i0: r0, i1: m }); r0 = m; }
+  return { pts, runs, v };
+}
+
 // ---------- lissage des karts distants ----------
 // On garde les derniers états horodatés par l'émetteur et on affiche la course avec un léger retard, en interpolant
 // entre deux états connus. Le retard s'adapte à l'irrégularité du réseau (70 à 300 ms).
@@ -705,7 +802,7 @@ function netSample(buf, now) {
     a: A.a + da * u, vx: A.vx + (B.vx - A.vx) * u, vy: A.vy + (B.vy - A.vy) * u, st: A.st + (B.st - A.st) * u };
 }
 
-const CORE = { GP_CIRCUITS, netAdd, netSample, grassAmount, speedProfile, racingLine, makeAI, aiStep, distToTrackNear, collideWallsNear, generateCircuit, CFG, makeKart, stepKart, CIRCUIT, CIRCUITS, medalOf, medalRank, isUnlocked, validateCircuit, buildCircuit, distToTrack, collideWalls, cornerAt, buildTires, trackProgress, makeTimer, setRecord, updateTimer, fmtTime, fmtClock, fmtShort, fmtDelta };
+const CORE = { brakesFor, lineView, GP_CIRCUITS, netAdd, netSample, grassAmount, speedProfile, racingLine, makeAI, aiStep, distToTrackNear, collideWallsNear, generateCircuit, CFG, makeKart, stepKart, CIRCUIT, CIRCUITS, medalOf, medalRank, isUnlocked, validateCircuit, buildCircuit, distToTrack, collideWalls, cornerAt, buildTires, buildPosts, trackProgress, makeTimer, setRecord, updateTimer, fmtTime, fmtClock, fmtShort, fmtDelta };
 // END_PHYSICS
 
 /* ===================== JEU / RENDU ===================== */
@@ -715,9 +812,9 @@ if (typeof document !== 'undefined') {
   try { document.fonts.load('italic 800 30px "Barlow Condensed"'); } catch (e) {}
 
   // circuit courant (rempli par loadLevel)
-  let level = 0, circ, poly, N, W, RO, tires, G;
+  let level = 0, circ, poly, N, W, RO, tires, posts, G;
   let curDef = CIRCUITS[0], returnTo = 'menu';   // circuit en cours (intégré ou perso) et écran de retour
-  const circCache = {}, tireCache = {};
+  const circCache = {}, tireCache = {}, postCache = {};
   const levelCirc = i => circCache[CIRCUITS[i].id] || (circCache[CIRCUITS[i].id] = buildCircuit(CIRCUITS[i].spec, 10));
   const startAngle = () => Math.atan2(poly[1][1] - poly[0][1], poly[1][0] - poly[0][0]);
   const kart = makeKart(0, 0, 0);
@@ -908,8 +1005,8 @@ if (typeof document !== 'undefined') {
 
   function loadDef(def, idx, back) {
     curDef = def; level = idx; returnTo = back || 'menu';
-    if (idx >= 0) { circ = levelCirc(idx); tires = tireCache[def.id] || (tireCache[def.id] = buildTires(circ)); }
-    else { circ = buildCircuit(def.spec, 10); tires = buildTires(circ); }
+    if (idx >= 0) { circ = levelCirc(idx); tires = tireCache[def.id] || (tireCache[def.id] = buildTires(circ)); posts = postCache[def.id] || (postCache[def.id] = buildPosts(circ)); }
+    else { circ = buildCircuit(def.spec, 10); tires = buildTires(circ); posts = buildPosts(circ); }
     poly = circ.poly; N = poly.length; W = def.spec.halfWidth; RO = def.spec.runoff; G = circ.grid;
     Object.assign(kart, makeKart(G.x, G.y, G.angle)); marks = []; markIdx = 0; lastW.fill(null);
     if (!def.noRecord && !(def.id in records)) records[def.id] = readRecord(def, -1);
@@ -1186,16 +1283,36 @@ if (typeof document !== 'undefined') {
     offsetPath(i0, i1, side, off); ctx.strokeStyle = '#d93a26'; ctx.setLineDash([14, 14]); ctx.stroke(); ctx.setLineDash([]);
   }
   const path = () => { ctx.beginPath(); poly.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath(); };
-  // couche de piste: largeur constante = un seul tracé; largeur variable = segments à bouts ronds (largeur locale), visibles seulement
-  function roadLayer(color, extra, vw, vh) {
-    ctx.strokeStyle = color;
-    if (circ.constW) { path(); ctx.lineWidth = 2 * circ.hw[0] + extra; ctx.stroke(); return; }
-    const mx = vw / 2 + 400, my = vh / 2 + 400;
-    for (let i = 0; i < N; i++) {
-      const a = poly[i], b = poly[(i + 1) % N];
-      if (Math.abs(a[0] - kart.x) > mx || Math.abs(a[1] - kart.y) > my) continue;
-      ctx.lineWidth = 2 * (circ.hw[i] + circ.hw[(i + 1) % N]) / 2 + extra; ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+  // largeur variable : la piste est découpée une fois pour toutes en tronçons de largeur (presque) constante, mémorisés en Path2D ;
+  // chaque image ne fait que tracer les tronçons proches (au lieu de reconstruire des centaines de segments).
+  const runsCache = new WeakMap();
+  function widthRuns(withRunoff) {
+    const key = withRunoff ? 1 : 0; let c = runsCache.get(circ); if (!c) runsCache.set(circ, c = {});
+    if (c[key]) return c[key];
+    // zone différente de chaque côté : le tracé est décalé de (côté gauche - côté droit) / 2 et sa largeur est la somme des deux
+    const R = withRunoff ? circ.roArr() : null, up = i => (R ? R[1][i % N] : 0), dn = i => (R ? R[-1][i % N] : 0), runs = [];
+    const nrm = k => { const a = poly[(k - 1 + N) % N], b = poly[(k + 1) % N], tx = b[0] - a[0], ty = b[1] - a[1], l = Math.hypot(tx, ty) || 1; return [-ty / l, tx / l]; };
+    const wq = i => { const j = (i + 1) % N; return 2 * Math.round((circ.hw[i] + circ.hw[j] + (up(i) + up(j) + dn(i) + dn(j)) / 2) / 2); }, sq = i => Math.round((up(i) - dn(i)) / 4);
+    let i0 = 0;
+    for (let i = 1; i <= N; i++) {
+      if (i < N && wq(i) === wq(i0) && sq(i) === sq(i0)) continue;
+      const path = new Path2D(); let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+      for (let k = i0; k <= i; k++) { const p = poly[k % N], nn = nrm(k % N), sh = (up(k) - dn(k)) / 2, x = p[0] + nn[0] * sh, y = p[1] + nn[1] * sh; if (k === i0) path.moveTo(x, y); else path.lineTo(x, y); x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      runs.push({ path, w: wq(i0), x0, x1, y0, y1 }); i0 = i;
     }
+    return (c[key] = runs);
+  }
+  // couche de piste: largeur constante = un seul tracé; sinon tronçons mémorisés
+  function roadLayer(color, extra, vw, vh, withRunoff, join) {
+    ctx.strokeStyle = color; ctx.lineJoin = join || 'round'; ctx.miterLimit = 3;
+    const flat = !withRunoff || circ.roFlat();
+    if (circ.constW && flat) { path(); ctx.lineWidth = 2 * circ.hw[0] + (withRunoff ? 2 * RO : 0) + extra; ctx.stroke(); ctx.lineJoin = 'round'; return; }
+    const mx = vw / 2 + 400, my = vh / 2 + 400;
+    for (const r of widthRuns(withRunoff)) {
+      if (r.x1 < kart.x - mx || r.x0 > kart.x + mx || r.y1 < kart.y - my || r.y0 > kart.y + my) continue;
+      ctx.lineWidth = r.w + extra; ctx.stroke(r.path);
+    }
+    ctx.lineJoin = 'round';
   }
 
   function draw() {
@@ -1218,8 +1335,8 @@ if (typeof document !== 'undefined') {
 
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     // zone de dégagement + mur (union de disques le long de la piste: pas de boucle dans les virages serrés)
-    roadLayer('#a9bdd6', 2 * RO + 5, vw, vh);
-    roadLayer('#33506f', 2 * RO, vw, vh);
+    roadLayer('#a9bdd6', 5, vw, vh, true);
+    roadLayer('#33506f', 0, vw, vh, true);
 
     // pneus
     for (const t of tires) {
@@ -1229,9 +1346,18 @@ if (typeof document !== 'undefined') {
       ctx.fillStyle = '#272b33'; ctx.beginPath(); ctx.arc(t[0], t[1], 2.2, 0, 7); ctx.fill();
     }
 
+    // poteaux : marquent un mur qui, sans eux, serait invisible
+    for (const t of posts) {
+      if (Math.abs(t[0] - kart.x) > vw / 2 + 20 || Math.abs(t[1] - kart.y) > vh / 2 + 20) continue;
+      ctx.fillStyle = '#14171c'; ctx.beginPath(); ctx.arc(t[0], t[1], 8, 0, 7); ctx.fill();
+      ctx.fillStyle = '#e8342a'; ctx.beginPath(); ctx.arc(t[0], t[1], 6, 0, 7); ctx.fill();
+      ctx.fillStyle = '#f4f6f8'; ctx.beginPath(); ctx.arc(t[0], t[1], 3.2, 0, 7); ctx.fill();
+    }
+
     // asphalte avec filets blancs de bord
     roadLayer('#f4f6f8', 0, vw, vh);
     roadLayer('#2b2f38', -6, vw, vh);
+    roadLayer('#2b2f38', -8, vw, vh, false, 'miter');   // 2e passage, jonctions différentes et 1 px plus étroit de chaque côté : recouvre les fissures éventuelles de la 1re (sinon la bordure blanche transparaît) sans toucher au contour
 
     // vibreurs: intérieur du virage sur tout l'arc, extérieur à la sortie
     for (const c of circ.corners) {
@@ -1291,15 +1417,16 @@ if (typeof document !== 'undefined') {
     ctx.restore();
   }
   // trajectoire idéale: vert = plein gaz, jaune/orange = on lève un peu, rouge = on freine
+  const lineShowCache = new WeakMap();
+  const lineDisplay = L => lineShowCache.get(L) || (lineShowCache.set(L, lineView(L, brakesFor(circ))), lineShowCache.get(L));
+  const showLines = new WeakMap(), showLine = () => showLines.get(circ) || (showLines.set(circ, racingLine(circ, { steps: [] })), showLines.get(circ));   // ligne de courbure minimale, pour l'affichage seulement
   function drawRacingLine(vw, vh) {
-    const L = getLine(), n = L.pts.length, mx = vw / 2 + 80, my = vh / 2 + 80, cols = ['#6ee7a0', '#c8e86b', '#ffb02e', '#ff2d2d'], seg = [[], [], [], []];
-    for (let i = 0; i < n; i++) {
-      const a = L.pts[i], b = L.pts[(i + 1) % n]; if (Math.abs(a[0] - kart.x) > mx || Math.abs(a[1] - kart.y) > my) continue;
-      const r = L.v[i] / CFG.maxFwd, br = L.v[(i + 1) % n] < L.v[i] - 1.2, c = br ? 3 : r >= 0.95 ? 0 : r >= 0.8 ? 1 : 2; seg[c].push(a, b);
-    }
+    const { pts, runs } = lineDisplay(showLine()), n = pts.length, mx = vw / 2 + 80, my = vh / 2 + 80, cols = ['#6ee7a0', '#c8e86b', '#ffb02e', '#ff2d2d'];
+    const near = k => Math.abs(pts[k % n][0] - kart.x) <= mx && Math.abs(pts[k % n][1] - kart.y) <= my;
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(8,14,24,.5)'; ctx.lineWidth = 12; ctx.beginPath(); seg.forEach(q => { for (let k = 0; k < q.length; k += 2) { ctx.moveTo(q[k][0], q[k][1]); ctx.lineTo(q[k + 1][0], q[k + 1][1]); } }); ctx.stroke();
-    seg.forEach((q, c) => { if (!q.length) return; ctx.lineWidth = c === 3 ? 8 : 6; ctx.strokeStyle = cols[c]; ctx.beginPath(); for (let k = 0; k < q.length; k += 2) { ctx.moveTo(q[k][0], q[k][1]); ctx.lineTo(q[k + 1][0], q[k + 1][1]); } ctx.stroke(); });
+    const trace = r => { let on = false; ctx.beginPath(); for (let k = r.i0; k <= r.i1; k++) { if (!near(k)) { on = false; continue; } const p = pts[k % n]; if (on) ctx.lineTo(p[0], p[1]); else { ctx.moveTo(p[0], p[1]); on = true; } } };
+    ctx.strokeStyle = 'rgba(8,14,24,.5)'; ctx.lineWidth = 12; ctx.beginPath(); for (const r of runs) for (let k = r.i0; k <= r.i1; k++) { if (!near(k)) continue; const p = pts[k % n]; if (k > r.i0 && near(k - 1)) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); } ctx.stroke();
+    for (const r of runs) { ctx.lineWidth = r.c === 3 ? 8 : 6; ctx.strokeStyle = cols[r.c]; trace(r); ctx.stroke(); }
   }
 
   const hudU = () => Math.max(0.58, Math.min(1, innerHeight / 560, innerWidth / 860));
@@ -1394,7 +1521,7 @@ if (typeof document !== 'undefined') {
   }
   const fsOK = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
   function goFullscreen() { try { const el = document.documentElement, f = el.requestFullscreen || el.webkitRequestFullscreen; const r = f.call(el); const lock = () => { try { screen.orientation.lock('landscape').catch(() => {}); } catch (e) {} }; if (r && r.then) r.then(lock, () => {}); else lock(); } catch (e) {} }
-  const APP_VERSION = '1.5';
+  const APP_VERSION = '1.6';
   function drawVersion() {
     const small = innerHeight < 520;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.textAlign = 'left'; ctx.font = `italic 700 ${small ? 11 : 14}px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,.6)';
